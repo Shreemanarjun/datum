@@ -349,7 +349,7 @@ void main() {
     expect(await c.rows(), {'x': 'theirs@2'}, reason: 'C had no edit of its own: it just takes the row');
     expect(c.conflicts, isEmpty);
     if (keepsMine) {
-      expect(await b.rows(), {'x': 'mine@2'});
+      expect(await b.rows(), {'x': 'mine@3'}, reason: 'the kept edit is a later version of the row it turned down');
       expect(await b.pending(), 1, reason: 'the edit is still to be uploaded, once');
       expect(b.received, 1, reason: 'a row the resolver turned down is not a received change');
     } else {
@@ -361,15 +361,15 @@ void main() {
     // B syncs. Its edit, if kept, reaches the others over their feeds.
     final result = await b.sync();
     expect((result.failedCount, result.syncedCount), (0, keepsMine ? 1 : 0));
-    final winner = keepsMine ? 'mine@2' : 'theirs@2';
+    final winner = keepsMine ? 'mine@3' : 'theirs@2';
     expect(onServer(), {'x': winner});
     await _until(() async => (await a.rows())['x'] == winner && (await c.rows())['x'] == winner, 'A and C to have the row that won');
     await expectAllEqualServer('after B synced');
     expect(b.conflicts, ['theirs'], reason: 'the sync did not report the same conflict again');
-    // B's edit has the version A's had: without vector clocks that is a
-    // conflict on the devices that hold A's, and their resolver takes B's.
+    // B's edit went up one version above A's: the devices that hold A's
+    // just take it.
     for (final d in [a, c]) {
-      expect(d.conflicts, keepsMine ? ['mine'] : isEmpty, reason: d.name);
+      expect(d.conflicts, isEmpty, reason: d.name);
     }
 
     // Nothing keeps being rewritten: another sync on every device uploads
@@ -403,16 +403,16 @@ void main() {
     await a.sync();
     await b.sync();
     expect(b.conflicts, ['A'], reason: 'B met A\'s edit in its pull and kept its own');
-    expect(onServer(), {'x': 'B@2'});
+    expect(onServer(), {'x': 'B@3'});
     // The feed now delivers A's edit, behind B's upload. One more row goes
     // behind both: once it is here, B has met A's edit a second time.
     server.seed(_user, TestEntity.create('after', _user, 'made after the late event').toDatumMap(target: MapTarget.remote));
     await _until(() async => (await b.rows()).containsKey('after'), 'B to receive the row behind the late event');
 
     await c.sync();
-    expect(onServer()['x'], 'C@2', reason: 'C met B\'s edit in its pull and kept its own, the last write');
+    expect(onServer()['x'], 'B@3', reason: 'C met B\'s row, a later version than its own edit, and took it');
     await b.sync();
-    expect(onServer()['x'], 'C@2', reason: 'B had nothing of its own left to upload');
+    expect(onServer()['x'], 'B@3', reason: 'B had nothing of its own left to upload');
     expect(await b.rows(), onServer());
   });
 

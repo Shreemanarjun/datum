@@ -21,7 +21,6 @@ environment:
   sdk: '>=3.8.0 <4.0.0'
 
 dependencies:
-  collection: ^1.19.1
   datum: ^1.1.0
   hive_ce: ^2.19.0
   meta: ^1.16.0

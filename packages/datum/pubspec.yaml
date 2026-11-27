@@ -35,8 +35,6 @@ platforms:
 resolution: workspace
 
 dependencies:
-  async: ^2.13.0
-  async_queue: ^2.0.2
   collection: ^1.19.1
   crypto: ^3.0.7
   equatable: ^2.0.8

@@ -97,6 +97,13 @@ String _hex(Uint8List bytes) {
 /// final digest = rolling.value; // compare against the remote's value
 /// ```
 class DatumRollingHash {
+  /// An empty hash, or one that continues from the digest [value].
+  DatumRollingHash([String? value]) {
+    for (var i = 0; value != null && i < 32; i++) {
+      _acc[i] = int.parse(value.substring(i * 2, i * 2 + 2), radix: 16);
+    }
+  }
+
   final Uint8List _acc = Uint8List(32);
 
   /// Whether no entities are currently folded in (accumulator is all-zero).

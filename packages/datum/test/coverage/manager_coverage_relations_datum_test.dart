@@ -502,7 +502,7 @@ void main() {
       await writers.push(item: Writer(id: 'w1'), userId: 'u1');
       await bios.push(item: const Bio(id: 'bio1', writerId: 'w1'), userId: 'u1');
 
-      final result = await writers.deleteCascade('w1').forUser('u1').execute();
+      final result = await writers.cascadeDelete(id: 'w1', userId: 'u1');
 
       expect(result, isA<CascadeSuccess<Writer>>());
       expect(await writers.read('w1', userId: 'u1'), isNull);
@@ -528,7 +528,7 @@ void main() {
       await writers.push(item: Writer(id: 'w2'), userId: 'u1');
       await bios.push(item: const Bio(id: 'bio2', writerId: 'w2'), userId: 'u1');
 
-      final result = await writers.deleteCascade('w2').forUser('u1').execute();
+      final result = await writers.cascadeDelete(id: 'w2', userId: 'u1');
 
       expect(result, isA<CascadeFailure<Writer>>());
       expect(await writers.read('w2', userId: 'u1'), isNotNull, reason: 'the plan stopped before deleting the writer');
@@ -626,6 +626,10 @@ void main() {
       await docs.push(item: Doc(id: 'd1', refId: 'unused'), userId: 'u1');
       // This node references the doc via its refId foreign key.
       await refs.push(item: const RefNode(id: 'r1', refId: 'd1'), userId: 'u1');
+
+      final timedOut = await docs.cascadeDelete(id: 'd1', userId: 'u1', options: const CascadeOptions(timeout: Duration(microseconds: -1)));
+      expect(timedOut.errors, contains('Operation timed out'));
+      expect((await refs.read('r1', userId: 'u1'))!.refId, 'd1', reason: 'an aborted plan nulls nothing');
       final pendingBefore = (await refs.getPendingOperations('u1')).length;
 
       final result = await docs.cascadeDelete(id: 'd1', userId: 'u1');
@@ -665,6 +669,14 @@ void main() {
 
       expect(result.success, isFalse);
       expect(result.errors.join(), contains('setNull'));
+      expect(await docs.read('d2', userId: 'u1'), isNotNull, reason: 'the first failure stops the plan');
+
+      final partial = await docs.cascadeDelete(id: 'd2', userId: 'u1', options: const CascadeOptions(allowPartialDeletes: true));
+      expect(partial.success, isFalse);
+      expect(partial.errors.join(), contains('setNull'));
+      expect(partial.deletedEntities[Doc]?.map((e) => e.id), ['d2'], reason: 'a failure still reports what was deleted');
+      expect(partial.totalDeleted, 1);
+      expect(await docs.read('d2', userId: 'u1'), isNull);
     });
   });
 }

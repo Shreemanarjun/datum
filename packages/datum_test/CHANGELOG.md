@@ -5,6 +5,7 @@
 - `runLargeQueueConformanceTests`: 20,000 operations queued offline upload in one sync.
 - `runScaleBenchSuite` / `runScaleMemoryGuardTest`: 50,000 rows, time and resident memory.
 - `runConvergenceFuzzTests(resolver:, direction:)`.
+- `runInterleavingExhaustiveTests`: two devices and one row through every order of up to 4 edits, deletes and syncs, for three resolver policies, both sync directions and both in-memory remotes.
 - `runKeyNamingConformanceTests` + `SnakeKeyedEntity`: snake_case keys, timestamp precision, soft deletes, device-only fields (a fixed schema needs a `note` column).
 - `runResourceConformanceTests`; migration conformance checks the migration history.
 - `GuardedInMemoryRemoteAdapter`.

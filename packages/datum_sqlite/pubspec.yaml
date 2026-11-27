@@ -21,7 +21,6 @@ environment:
 
 dependencies:
   datum: ^1.1.0
-  meta: ^1.11.0
   sqlite3: ^2.4.0
 
 dev_dependencies:

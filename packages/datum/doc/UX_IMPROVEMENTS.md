@@ -46,9 +46,8 @@ in this pass and what is still worth doing (prioritized).
   `DatumQueryField` constant pattern for hand-written (non-generator) entities.
 - **`tryX` coverage completed** — added `trySaveMany`, `trySwitchUser`,
   `tryCascadeDelete` (alongside `tryRead/Push/Query/Delete/Synchronize`).
-- **Export gap fixed** — `CascadeDeleteResult` / `CascadeResult` /
-  `CascadeDeleteBuilder` (public return types of `cascadeDelete` &co.) are now
-  exported and nameable.
+- **Export gap fixed** — `CascadeResult` (the public return type of
+  `cascadeDelete`) is exported and nameable.
 - **Docs alignment content** — `doc/API_GUIDE.md` captures the shipped API
   surface (querying, relations, results/errors, config) for porting to the site.
 

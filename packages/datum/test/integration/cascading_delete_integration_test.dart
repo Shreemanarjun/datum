@@ -2394,14 +2394,14 @@ void main() {
 
     // ===== NEW TESTS FOR IMPLEMENTED FEATURES =====
 
-    test('fluent API builder pattern works correctly', () async {
+    test('default options delete the whole graph', () async {
       // Arrange: Create user with related entities
       await userManager.push(item: testUser, userId: testUser.id);
       await profileManager.push(item: testProfile, userId: testUser.id);
       await postManager.push(item: testPost1, userId: testUser.id);
 
-      // Act: Use fluent API to cascade delete
-      final result = await userManager.deleteCascade(testUser.id).forUser(testUser.id).execute();
+      // Act: Cascade delete with default options
+      final result = await userManager.cascadeDelete(id: testUser.id, userId: testUser.id);
 
       // Assert: Operation was successful
       expect(result.success, isTrue);
@@ -2421,7 +2421,7 @@ void main() {
       await commentManager.push(item: testComment1, userId: testUser.id);
 
       // Act: Use dry-run mode
-      final result = await userManager.deleteCascade(testUser.id).forUser(testUser.id).dryRun().execute();
+      final result = await userManager.cascadeDelete(id: testUser.id, userId: testUser.id, options: const CascadeOptions(dryRun: true));
 
       // Assert: Preview shows what would be deleted. testComment1 belongs to
       // 'other-user', so it is deliberately outside the cascade caller's
@@ -2496,7 +2496,7 @@ void main() {
 
     test('better error messages provide detailed failure information', () async {
       // Test 1: Entity not found error
-      final notFoundResult = await userManager.deleteCascade('non-existent-entity').forUser(testUser.id).execute();
+      final notFoundResult = await userManager.cascadeDelete(id: 'non-existent-entity', userId: testUser.id);
 
       expect(notFoundResult.success, isFalse);
       expect(notFoundResult.errors, hasLength(1));
@@ -2514,7 +2514,7 @@ void main() {
       );
       await commentManager.push(item: restrictComment, userId: testUser.id);
 
-      final restrictResult = await userManager.deleteCascade(testUser.id).forUser(testUser.id).execute();
+      final restrictResult = await userManager.cascadeDelete(id: testUser.id, userId: testUser.id);
 
       expect(restrictResult.success, isFalse);
       expect(restrictResult.errors, hasLength(1));
@@ -2551,9 +2551,9 @@ void main() {
 
       // Act: Use progress callback
       final progressUpdates = <CascadeProgress>[];
-      final result = await userManager.deleteCascade(testUser.id).forUser(testUser.id).withProgress((progress) {
+      final result = await userManager.cascadeDelete(id: testUser.id, userId: testUser.id, options: CascadeOptions(onProgress: (progress) {
         progressUpdates.add(progress);
-      }).execute();
+      }));
 
       // Assert: Progress was tracked
       expect(result.success, isTrue);
@@ -2582,9 +2582,15 @@ void main() {
         await postManager.push(item: post, userId: testUser.id);
       }
 
+      final announced = <ChangeType>[];
+      final events = userManager.onDataChange.listen((e) => announced.add(e.changeType));
+      addTearDown(events.cancel);
+      await Future<void>.delayed(Duration.zero);
+      announced.clear();
+
       // Act: Start cascade delete with cancellation
       final token = CancellationToken();
-      final future = userManager.deleteCascade(testUser.id).forUser(testUser.id).withCancellation(token).execute();
+      final future = userManager.cascadeDelete(id: testUser.id, userId: testUser.id, options: CascadeOptions(cancellationToken: token));
 
       // Cancel immediately
       token.cancel();
@@ -2595,6 +2601,10 @@ void main() {
       expect(result.success, isFalse);
       expect(result.errors, isNotEmpty);
       expect(result.errors.any((e) => e.contains('cancelled')), isTrue);
+      // The user is still there, so nobody is told it was deleted.
+      await Future<void>.delayed(Duration.zero);
+      expect(await userManager.read(testUser.id, userId: testUser.id), isNotNull);
+      expect(announced, isNot(contains(ChangeType.deleted)));
     });
 
     test('timeout protection prevents hanging operations', () async {
@@ -2613,11 +2623,7 @@ void main() {
       }
 
       // Act: Set very short timeout
-      final result = await userManager
-          .deleteCascade(testUser.id)
-          .forUser(testUser.id)
-          .withTimeout(const Duration(microseconds: 1)) // Very short timeout
-          .execute();
+      final result = await userManager.cascadeDelete(id: testUser.id, userId: testUser.id, options: const CascadeOptions(timeout: Duration(microseconds: 1)));
 
       // Assert: Operation either succeeds or times out gracefully
       // (In practice, this might succeed or fail depending on system speed)
@@ -2631,7 +2637,7 @@ void main() {
       await postManager.push(item: testPost1, userId: testUser.id);
 
       // Act: Use allowPartialDeletes
-      final result = await userManager.deleteCascade(testUser.id).forUser(testUser.id).allowPartialDeletes().execute();
+      final result = await userManager.cascadeDelete(id: testUser.id, userId: testUser.id, options: const CascadeOptions(allowPartialDeletes: true));
 
       // Assert: Operation succeeds (or at least doesn't crash)
       // In this simple case, all should succeed
@@ -2667,7 +2673,6 @@ void main() {
       // Test successful result
       final successResult = CascadeSuccess<User>(
         entity: testUser,
-        totalDeleted: 5,
         deletedEntities: {
           User: [testUser],
           Post: [testPost1, testPost2]
@@ -2690,7 +2695,7 @@ void main() {
 
       expect(successResult.success, isTrue);
       expect(successResult.entity, equals(testUser));
-      expect(successResult.totalDeleted, equals(5));
+      expect(successResult.totalDeleted, equals(3)); // User + 2 Posts
       expect(successResult.errors, isEmpty);
       expect(successResult.deletedEntities[User], hasLength(1));
       expect(successResult.deletedEntities[Post], hasLength(2));
@@ -2709,25 +2714,13 @@ void main() {
       expect(failureResult.errors.first, contains('restrict constraint'));
     });
 
-    test('builder pattern validates required parameters', () async {
-      // Test missing user ID
-      expect(
-        () async => await userManager.deleteCascade(testUser.id).execute(),
-        throwsA(isA<ArgumentError>().having(
-          (e) => e.message,
-          'message',
-          contains('User ID must be specified'),
-        )),
-      );
-    });
-
     test('dry-run and regular delete can be used together safely', () async {
       // Arrange: Create entities
       await userManager.push(item: testUser, userId: testUser.id);
       await profileManager.push(item: testProfile, userId: testUser.id);
 
       // Act: First do dry-run
-      final dryRunResult = await userManager.deleteCascade(testUser.id).forUser(testUser.id).dryRun().execute();
+      final dryRunResult = await userManager.cascadeDelete(id: testUser.id, userId: testUser.id, options: const CascadeOptions(dryRun: true));
 
       // Assert: Dry-run shows what would be deleted
       expect(dryRunResult.success, isTrue);
@@ -2738,7 +2731,7 @@ void main() {
       expect(await profileManager.read(testProfile.id), isNotNull);
 
       // Act: Then do actual delete
-      final realResult = await userManager.deleteCascade(testUser.id).forUser(testUser.id).execute();
+      final realResult = await userManager.cascadeDelete(id: testUser.id, userId: testUser.id);
 
       // Assert: Real delete actually removes entities
       expect(realResult.success, isTrue);
@@ -2766,7 +2759,7 @@ void main() {
       await commentManager.push(item: restrictComment, userId: testUser.id);
 
       // Act: Dry-run should show what would be deleted and what would be restricted
-      final result = await userManager.deleteCascade(testUser.id).forUser(testUser.id).dryRun().execute();
+      final result = await userManager.cascadeDelete(id: testUser.id, userId: testUser.id, options: const CascadeOptions(dryRun: true));
 
       // Assert: Dry-run succeeds and shows both what would be deleted and restricted
       expect(result.success, isTrue);
@@ -2813,7 +2806,7 @@ void main() {
       await commentManager.push(item: comment2, userId: testUser.id);
 
       // Act: Dry-run on complex relationship chain
-      final result = await userManager.deleteCascade(testUser.id).forUser(testUser.id).dryRun().execute();
+      final result = await userManager.cascadeDelete(id: testUser.id, userId: testUser.id, options: const CascadeOptions(dryRun: true));
 
       // Assert: Shows all owned entities that would be deleted. The comments
       // belong to 'other-user', so they are deliberately outside the cascade
@@ -2868,7 +2861,7 @@ void main() {
       await categoryManager.push(item: grandchild, userId: testUser.id);
 
       // Act: Dry-run on self-referencing hierarchy
-      final result = await categoryManager.deleteCascade('dry-run-parent').forUser(testUser.id).dryRun().execute();
+      final result = await categoryManager.cascadeDelete(id: 'dry-run-parent', userId: testUser.id, options: const CascadeOptions(dryRun: true));
 
       // Assert: Shows entire hierarchy that would be deleted
       expect(result.success, isTrue);
@@ -2930,7 +2923,7 @@ void main() {
       await tagManager.push(item: tag, userId: testUser.id);
 
       // Act: Dry-run on product with mixin relationships
-      final result = await ecommerceProductManager.deleteCascade('dry-run-mixin-product').forUser(testUser.id).dryRun().execute();
+      final result = await ecommerceProductManager.cascadeDelete(id: 'dry-run-mixin-product', userId: testUser.id, options: const CascadeOptions(dryRun: true));
 
       // Assert: Shows product and all mixin-related entities
       expect(result.success, isTrue);
@@ -2979,7 +2972,7 @@ void main() {
       }
 
       // Act: Dry-run on large dataset
-      final result = await userManager.deleteCascade(testUser.id).forUser(testUser.id).dryRun().execute();
+      final result = await userManager.cascadeDelete(id: testUser.id, userId: testUser.id, options: const CascadeOptions(dryRun: true));
 
       // Assert: Accurate count of all owned entities. The comments belong to
       // 'other-user', so they are deliberately outside the cascade caller's
@@ -3007,7 +3000,7 @@ void main() {
       await userManager.push(item: testUser, userId: testUser.id);
 
       // Act: Dry-run on entity with no relationships
-      final result = await userManager.deleteCascade(testUser.id).forUser(testUser.id).dryRun().execute();
+      final result = await userManager.cascadeDelete(id: testUser.id, userId: testUser.id, options: const CascadeOptions(dryRun: true));
 
       // Assert: Shows only the single entity
       expect(result.success, isTrue);
@@ -3023,7 +3016,7 @@ void main() {
 
     test('dry-run shows preview for non-existent entities', () async {
       // Act: Dry-run on non-existent entity
-      final result = await userManager.deleteCascade('non-existent-entity').forUser(testUser.id).dryRun().execute();
+      final result = await userManager.cascadeDelete(id: 'non-existent-entity', userId: testUser.id, options: const CascadeOptions(dryRun: true));
 
       // Assert: Fails gracefully with appropriate error
       expect(result.success, isFalse);
@@ -3040,9 +3033,9 @@ void main() {
 
       // Act: Dry-run with progress callback
       final progressUpdates = <CascadeProgress>[];
-      final result = await userManager.deleteCascade(testUser.id).forUser(testUser.id).dryRun().withProgress((progress) {
+      final result = await userManager.cascadeDelete(id: testUser.id, userId: testUser.id, options: CascadeOptions(dryRun: true, onProgress: (progress) {
         progressUpdates.add(progress);
-      }).execute();
+      }));
 
       // Assert: Progress was tracked during dry-run
       expect(result.success, isTrue);

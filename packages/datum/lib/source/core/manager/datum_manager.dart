@@ -49,6 +49,7 @@ import 'package:datum/source/core/resolver/last_write_wins_resolver.dart';
 import 'package:datum/source/core/sync/datum_sync_request_strategy.dart';
 import 'package:datum/source/utils/connectivity_checker.dart';
 import 'package:datum/source/utils/datum_logger.dart';
+import 'package:datum/source/utils/event_loop_budget.dart';
 
 import 'package:datum/source/utils/signal_stream.dart';
 import 'package:signals_core/signals_core.dart';
@@ -175,8 +176,8 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
   late final ColdStartManager _coldStartManager;
   DatumSyncEngine<T>? _syncEngine;
 
-  /// Shared with the sync engine: manager CRUD invalidates entries so the
-  /// engine can reuse the content hash on idle cycles.
+  /// Shared with the sync engine: manager CRUD keeps entries up to date so
+  /// the engine never re-reads the store for the content hash.
   MetadataHashCache get _metadataHashCache => _cacheCoordinator.metadataHashCache;
 
   /// Invalidates the cached sync-metadata content hash for [userId].
@@ -631,7 +632,9 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     // Rows the conflict resolver already wrote here count as received too.
     applied.addAll(screened.taken);
     final received = <String, int>{};
+    final budget = EventLoopBudget();
     for (final change in screened.save) {
+      await budget.pause();
       try {
         final bytes = await _applyExternalChange(change, source);
         if (bytes == null) continue;
@@ -693,10 +696,12 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
   Future<int?> _applyExternalChange(DatumChangeDetail<T> change, DataSource source) async {
     final data = change.data;
     if (change.type == DatumOperationType.delete) {
-      // Trust the event: delete without `delete`'s preliminary read.
+      // Trust the event: delete without `delete`'s preliminary read, unless
+      // a content hash is kept that the removed row has to leave.
+      final before = _metadataHashCache.tracks(change.userId) ? await localAdapter.read(change.entityId, userId: change.userId) : null;
       final deleted = await localAdapter.delete(change.entityId, userId: change.userId);
-      _metadataHashCache.invalidate(change.userId);
       if (!deleted) return null;
+      before == null ? _metadataHashCache.invalidate(change.userId) : _metadataHashCache.apply(change.userId, before: before);
       _eventController
         ..add(DatumSyncProgressEvent<T>(userId: change.userId, bytesPulled: 0, completed: 1, total: 1))
         ..add(DataChangeEvent<T>(userId: change.userId, data: data, changeType: ChangeType.deleted, source: source));
@@ -815,6 +820,9 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
       transformed = transformed.incrementClock(deviceId!) as T;
     }
     final existing = await localAdapter.read(item.id, userId: userId);
+    // Looked up under another user than the row is saved for: the row it
+    // replaces there is unknown.
+    if (userId != transformed.userId) _metadataHashCache.invalidate(transformed.userId);
     if (expectedVersion != null && existing?.version != expectedVersion) {
       // The row changed (e.g. a pull applied another device's edit) since the
       // caller read it: refuse instead of silently overwriting that change.
@@ -891,7 +899,8 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     // Before the write: adapters emit the change before the write returns.
     _recordLocalEcho(transformed.id, transformed);
     await localAdapter.create(transformed);
-    _metadataHashCache.invalidate(transformed.userId);
+    // Read back: a store may round what it was given (a time to milliseconds).
+    _metadataHashCache.apply(userId, after: _metadataHashCache.tracks(userId) ? await localAdapter.read(transformed.id, userId: userId) : null);
 
     if (source == DataSource.local || forceRemoteSync) {
       final operation = _createOperation(
@@ -946,7 +955,7 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     _recordLocalEcho(transformed.id, transformed);
     final patched = localDelta == null || localDelta.isEmpty ? existing : await localAdapter.patch(id: transformed.id, delta: localDelta, userId: userId);
     _recordLocalEcho(transformed.id, patched);
-    _metadataHashCache.invalidate(userId);
+    _metadataHashCache.apply(userId, before: existing, after: patched);
 
     if (source == DataSource.local || forceRemoteSync) {
       final operation = _createOperation(
@@ -1525,8 +1534,8 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     if (device != null && map.containsKey(key('vectorClock'))) {
       delta[key('vectorClock')] = (existing.vectorClock ?? const VectorClock()).increment(device).toMap();
     }
-    _metadataHashCache.invalidate(userId);
     final patched = await localAdapter.patch(id: existing.id, delta: delta, userId: userId);
+    _metadataHashCache.apply(userId, before: existing, after: patched);
     _recordLocalEcho(existing.id, patched);
     return patched;
   }
@@ -1553,11 +1562,13 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     final queued = {for (final op in await _queueManager.getPending(userId)) op.entityId};
     final stale = [
       for (final e in await localAdapter.readAll(userId: userId))
-        if (e.isDeleted && e.modifiedAt.isBefore(cutoff) && !queued.contains(e.id)) e.id
+        if (e.isDeleted && e.modifiedAt.isBefore(cutoff) && !queued.contains(e.id)) e
     ];
     if (stale.isEmpty) return 0;
-    await localAdapter.deleteAll(stale, userId: userId);
-    _metadataHashCache.invalidate(userId);
+    await localAdapter.deleteAll([for (final e in stale) e.id], userId: userId);
+    for (final e in stale) {
+      _metadataHashCache.apply(userId, before: e);
+    }
     clearCaches();
     _logger.info('Purged ${stale.length} tombstone(s) older than $olderThan for $userId.');
     return stale.length;
@@ -1581,7 +1592,7 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     final deleted = await localAdapter.delete(id, userId: userId);
     _recordLocalEcho(id, null, deleted: true);
     _recordLocalEcho(id, existing, deleted: true);
-    _metadataHashCache.invalidate(userId);
+    deleted ? _metadataHashCache.apply(userId, before: existing) : _metadataHashCache.invalidate(userId);
     if (!deleted) _logger.warn('Local adapter failed to delete entity $id');
     return deleted;
   }
@@ -1686,243 +1697,71 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
   /// - [CascadeDeleteBehavior.none]: No cascading behavior (default)
   ///
   /// The method performs deletes in dependency order to avoid foreign key constraint violations.
+  /// [options] adds a dry run, progress, cancellation, a timeout and partial deletes.
   ///
-  /// Returns a [CascadeDeleteResult] containing information about the operation.
-  Future<CascadeDeleteResult<T>> cascadeDelete({
+  /// Returns a [CascadeSuccess], or a [CascadeFailure] that says why.
+  Future<CascadeResult<T>> cascadeDelete({
     required String id,
     required String userId,
+    CascadeOptions options = const CascadeOptions(),
     DataSource source = DataSource.local,
     bool forceRemoteSync = false,
   }) async {
     _ensureInitialized();
+    final analyticsBuilder = CascadeAnalyticsBuilder()..startOperation(dryRun: options.dryRun);
+
+    if (options.cancellationToken?.isCancelled ?? false) {
+      return CascadeFailure<T>(entity: null, error: CascadeError.cancelled());
+    }
+
     // Check for user switch before proceeding.
     await _syncEngineInstance.checkForUserSwitch(userId);
 
     final entity = await localAdapter.read(id, userId: userId);
+    analyticsBuilder.recordQueryExecuted();
     if (entity == null) {
-      _logger.debug('Entity $id does not exist for user $userId, skipping cascade delete');
-      return CascadeDeleteResult<T>(
-        success: false,
-        entity: null,
-        deletedEntities: {},
-        restrictedRelations: {},
-        errors: ['Entity $id does not exist'],
-      );
+      return CascadeFailure<T>(entity: null, error: CascadeError.entityNotFound(id));
     }
+    analyticsBuilder.recordEntityProcessed(entity.runtimeType);
 
     if (!entity.isRelational) {
       // Fall back to regular delete for non-relational entities
-      final deleted = await delete(id: id, userId: userId, source: source, forceRemoteSync: forceRemoteSync);
-      return CascadeDeleteResult<T>(
-        success: deleted,
+      if (!options.dryRun && !await delete(id: id, userId: userId, source: source, forceRemoteSync: forceRemoteSync)) {
+        return CascadeFailure<T>(entity: entity, error: CascadeError.deleteFailed(T.toString(), id, 'Delete operation failed'));
+      }
+      analyticsBuilder
+        ..recordEntityDeleted(entity.runtimeType)
+        ..completeOperation();
+      return CascadeSuccess<T>(
         entity: entity,
-        deletedEntities: deleted
-            ? {
-                T: [entity]
-              }
-            : {},
+        deletedEntities: {
+          T: [entity]
+        },
         restrictedRelations: {},
-        errors: deleted ? [] : ['Failed to delete entity'],
+        analytics: analyticsBuilder.build(),
       );
     }
 
-    final deletePlan = await _cascadeDeleteCoordinator.buildCascadeDeletePlan(entity, userId, CascadeAnalyticsBuilder());
+    final deletePlan = await _cascadeDeleteCoordinator.buildCascadeDeletePlan(entity, userId, analyticsBuilder);
+    if (options.dryRun) return _cascadeDeleteCoordinator.previewCascadeDeletePlan(deletePlan, options, analyticsBuilder);
 
     if (!deletePlan.canDelete) {
-      return CascadeDeleteResult<T>(
-        success: false,
+      final restrictedEntityIds = deletePlan.restrictedRelations.values.expand((entities) => entities).map((e) => e.id).toList();
+      return CascadeFailure<T>(
         entity: entity,
-        deletedEntities: {},
+        error: CascadeError.restrictViolation(deletePlan.restrictedRelations.keys.first, restrictedEntityIds),
         restrictedRelations: deletePlan.restrictedRelations,
-        errors: ['Delete restricted by relationships'],
       );
     }
 
-    // Execute the delete plan
-    final result = await _cascadeDeleteCoordinator.executeCascadeDeletePlan(deletePlan, userId, source, forceRemoteSync);
+    final result = await _cascadeDeleteCoordinator.executeCascadeDeletePlan(deletePlan, userId, source, forceRemoteSync, options, analyticsBuilder);
 
-    // Emit the main entity delete event
-    _eventController.add(
-      DataChangeEvent<T>(
-        userId: userId,
-        data: entity,
-        changeType: ChangeType.deleted,
-        source: source,
-      ),
-    );
+    // Announced only if the plan got as far as deleting the entity itself.
+    if (result.deletedEntities.values.any((deleted) => deleted.any((e) => e.id == id))) {
+      _eventController.add(DataChangeEvent<T>(userId: userId, data: entity, changeType: ChangeType.deleted, source: source));
+    }
 
     return result;
-  }
-
-  /// Creates a fluent API builder for cascade delete operations.
-  CascadeDeleteBuilder<T> deleteCascade(String entityId) {
-    return CascadeDeleteBuilder<T>(this, entityId);
-  }
-
-  /// Executes cascade delete with enhanced options (dry-run, progress, etc.).
-  Future<CascadeResult<T>> executeCascadeDeleteWithOptions(
-    String entityId,
-    String userId,
-    CascadeOptions options,
-  ) async {
-    final analyticsBuilder = CascadeAnalyticsBuilder();
-    analyticsBuilder.startOperation(dryRun: options.dryRun);
-
-    try {
-      _ensureInitialized();
-
-      // Check for cancellation at the start
-      if (options.cancellationToken?.isCancelled ?? false) {
-        analyticsBuilder.completeOperation();
-        return CascadeFailure<T>(
-          entity: null,
-          error: CascadeError.cancelled(),
-        );
-      }
-
-      // Check for user switch before proceeding.
-      await _syncEngineInstance.checkForUserSwitch(userId);
-
-      final entity = await localAdapter.read(entityId, userId: userId);
-      analyticsBuilder.recordQueryExecuted();
-
-      if (entity == null) {
-        analyticsBuilder.completeOperation();
-        return CascadeFailure<T>(
-          entity: null,
-          error: CascadeError.entityNotFound(entityId),
-        );
-      }
-
-      analyticsBuilder.recordEntityProcessed(entity.runtimeType);
-
-      if (!entity.isRelational) {
-        // Fall back to regular delete for non-relational entities
-        if (options.dryRun) {
-          analyticsBuilder.recordEntityDeleted(entity.runtimeType);
-          analyticsBuilder.completeOperation();
-          return CascadeSuccess<T>(
-            entity: entity,
-            totalDeleted: 1,
-            deletedEntities: {
-              T: [entity]
-            },
-            restrictedRelations: {},
-            analytics: analyticsBuilder.build(),
-          );
-        }
-
-        final deleted = await delete(id: entityId, userId: userId);
-        if (deleted) {
-          analyticsBuilder.recordEntityDeleted(entity.runtimeType);
-          analyticsBuilder.completeOperation();
-          return CascadeSuccess<T>(
-            entity: entity,
-            totalDeleted: 1,
-            deletedEntities: {
-              T: [entity]
-            },
-            restrictedRelations: {},
-            analytics: analyticsBuilder.build(),
-          );
-        } else {
-          analyticsBuilder.recordError();
-          analyticsBuilder.completeOperation();
-          return CascadeFailure<T>(
-            entity: entity,
-            error: CascadeError.deleteFailed(T.toString(), entityId, 'Delete operation failed'),
-          );
-        }
-      }
-
-      final deletePlan = await _cascadeDeleteCoordinator.buildCascadeDeletePlan(entity, userId, analyticsBuilder);
-
-      // For dry-run, just return the plan without executing
-      if (options.dryRun) {
-        final deletedEntities = <Type, List<DatumEntityInterface>>{};
-        var completed = 0;
-
-        // Simulate progress for dry-run
-        for (final step in deletePlan.steps) {
-          deletedEntities.putIfAbsent(step.entity.runtimeType, () => []).add(step.entity);
-          analyticsBuilder.recordEntityDeleted(step.entity.runtimeType);
-          completed++;
-          options.onProgress?.call(CascadeProgress(
-            completed: completed,
-            total: deletePlan.steps.length,
-            currentEntityType: step.entity.runtimeType.toString(),
-            currentEntityId: step.entity.id,
-            message: 'Planning deletion of ${step.entity.runtimeType.toString()}',
-          ));
-        }
-
-        analyticsBuilder.completeOperation();
-        return CascadeSuccess<T>(
-          entity: entity,
-          totalDeleted: deletePlan.steps.length,
-          deletedEntities: deletedEntities,
-          restrictedRelations: deletePlan.restrictedRelations,
-          analytics: analyticsBuilder.build(),
-        );
-      }
-
-      if (!deletePlan.canDelete) {
-        final restrictedEntityIds = deletePlan.restrictedRelations.values.expand((entities) => entities).map((e) => e.id).toList();
-        analyticsBuilder.recordRestrictViolation();
-        analyticsBuilder.completeOperation();
-
-        return CascadeFailure<T>(
-          entity: entity,
-          error: CascadeError.restrictViolation(
-            deletePlan.restrictedRelations.keys.first,
-            restrictedEntityIds,
-          ),
-        );
-      }
-
-      // Execute the delete plan with progress tracking
-      final result = await _cascadeDeleteCoordinator.executeCascadeDeletePlanWithProgress(
-        deletePlan,
-        userId,
-        DataSource.local,
-        false,
-        options,
-        analyticsBuilder,
-      );
-
-      // Emit the main entity delete event
-      _eventController.add(
-        DataChangeEvent<T>(
-          userId: userId,
-          data: entity,
-          changeType: ChangeType.deleted,
-          source: DataSource.local,
-        ),
-      );
-
-      analyticsBuilder.completeOperation();
-
-      if (result.success) {
-        return CascadeSuccess<T>(
-          entity: entity,
-          totalDeleted: result.totalDeleted,
-          deletedEntities: result.deletedEntities,
-          restrictedRelations: result.restrictedRelations,
-          analytics: analyticsBuilder.build(),
-        );
-      } else {
-        analyticsBuilder.recordError();
-        return CascadeFailure<T>(
-          entity: entity,
-          error: CascadeError.deleteFailed(T.toString(), entityId, result.errors.join(', ')),
-          errors: result.errors,
-        );
-      }
-    } catch (e) {
-      analyticsBuilder.recordError();
-      analyticsBuilder.completeOperation();
-      rethrow;
-    }
   }
 
   /// Executes a block of code within a single atomic transaction.
@@ -2052,10 +1891,11 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     }
 
     final deleted = await localAdapter.delete(id, userId: existing.userId); // Use the entity's actual userId
-    _metadataHashCache.invalidate(existing.userId);
     if (!deleted) {
+      _metadataHashCache.invalidate(existing.userId);
       return false;
     }
+    _metadataHashCache.apply(existing.userId, before: existing);
 
     if (source == DataSource.local || forceRemoteSync) {
       final operation = _createOperation(
@@ -3018,13 +2858,14 @@ extension DatumManagerAutoSyncInfo<T extends DatumEntityInterface> on DatumManag
       _guard(() => switchUser(oldUserId: oldUserId, newUserId: newUserId, strategy: strategy));
 
   /// Non-throwing variant of [cascadeDelete].
-  Future<DatumEither<DatumError, CascadeDeleteResult<T>>> tryCascadeDelete({
+  Future<DatumEither<DatumError, CascadeResult<T>>> tryCascadeDelete({
     required String id,
     required String userId,
+    CascadeOptions options = const CascadeOptions(),
     DataSource source = DataSource.local,
     bool forceRemoteSync = false,
   }) =>
-      _guard(() => cascadeDelete(id: id, userId: userId, source: source, forceRemoteSync: forceRemoteSync));
+      _guard(() => cascadeDelete(id: id, userId: userId, options: options, source: source, forceRemoteSync: forceRemoteSync));
 
   /// Deletes multiple entities by [ids] in one call, returning the ids that
   /// were actually removed (a batch convenience over [delete]).

@@ -94,7 +94,7 @@ void main() {
     test('tryCascadeDelete wraps the outcome in a DatumEither (never throws)', () async {
       await manager.push(item: TestEntity.create('e1', 'u1', 'A'), userId: 'u1');
       final r = await manager.tryCascadeDelete(id: 'e1', userId: 'u1');
-      expect(r, isA<DatumEither<DatumError, CascadeDeleteResult<TestEntity>>>());
+      expect(r, isA<DatumEither<DatumError, CascadeResult<TestEntity>>>());
     });
   });
 }

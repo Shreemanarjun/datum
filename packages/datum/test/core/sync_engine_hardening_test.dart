@@ -214,6 +214,7 @@ void main() {
       // waits for the next one. Forced: the rows below bypass the engine.
       const pushFirst = DatumSyncOptions<TestEntity>(direction: SyncDirection.pushThenPull, forceFullSync: true);
       await local.update(TestEntity(id: 'e1', userId: 'u1', name: 'local-again', value: 1, modifiedAt: DateTime(2032), createdAt: DateTime(2024), version: 9));
+      manager.invalidateMetadataHash('u1'); // a write around the manager has to say so
       remote.addRemoteItem('u1', TestEntity(id: 'e1', userId: 'u1', name: 'remote-again', value: 10, modifiedAt: DateTime(2032, 2), createdAt: DateTime(2024), version: 9));
       final third = await manager.synchronize('u1', options: pushFirst);
       expect(third.conflictsResolved, 1);

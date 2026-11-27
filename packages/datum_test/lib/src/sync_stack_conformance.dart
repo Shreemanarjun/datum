@@ -1437,13 +1437,14 @@ typedef _Case = ({String id, List<String?> remote, List<String?> local, String? 
 
 const _deleted = '<deleted>';
 
-String _shown(ConformanceEntity? e) => e == null || e.isDeleted ? _deleted : e.name;
+/// What an app shows for a row: its name, or `<deleted>` when it is deleted or absent.
+String shownName(ConformanceEntity? e) => e == null || e.isDeleted ? _deleted : e.name;
 
 /// Deterministic and symmetric, so two devices merging the same pair agree.
 ConformanceEntity _mergeBoth(ConformanceEntity local, ConformanceEntity remote) => ConformanceEntity(
   id: local.id,
   userId: local.userId,
-  name: ([_shown(local), _shown(remote)]..sort()).join('+'),
+  name: ([shownName(local), shownName(remote)]..sort()).join('+'),
   value: local.value,
   createdAt: local.createdAt,
   isDeleted: local.isDeleted && remote.isDeleted,
@@ -1451,7 +1452,8 @@ ConformanceEntity _mergeBoth(ConformanceEntity local, ConformanceEntity remote) 
   modifiedAt: (local.modifiedAt.isAfter(remote.modifiedAt) ? local.modifiedAt : remote.modifiedAt).add(const Duration(seconds: 1)),
 );
 
-MergeResolver<ConformanceEntity> _merging() => MergeResolver<ConformanceEntity>(onMerge: (local, remote, _) => _mergeBoth(local, remote));
+/// Joins the two shown names in sorted order, so every device merging the same pair gets the same row.
+MergeResolver<ConformanceEntity> mergingResolver() => MergeResolver<ConformanceEntity>(onMerge: (local, remote, _) => _mergeBoth(local, remote));
 
 // Rows changed on both sides, in this order: both created it; both edited
 // once; both edited twice; local once vs remote twice; local twice vs remote
@@ -1489,9 +1491,9 @@ final _policies = <_Policy>[
   ),
   (
     label: 'merge everywhere',
-    device: _merging,
-    author: _merging,
-    observer: _merging,
+    device: mergingResolver,
+    author: mergingResolver,
+    observer: mergingResolver,
     pullFirst: [null, null, null, null, null, null, null, _deleted, null, null],
     pushFirst: [null, null, null, null, null, null, null, _deleted, null, null],
   ),
@@ -1619,8 +1621,8 @@ Future<void> _applyChanges(_Device d, String id, List<String?> changes, DateTime
 /// Every replica and the server show [c] the same, as its expected winner.
 Future<void> _expectSameEverywhere(_Stack s, Map<String, _Device> replicas, _Case c) async {
   final states = {
-    for (final MapEntry(key: name, value: d) in replicas.entries) name: _shown(await d.$2.read(c.id, userId: _u1)),
-    'remote': _shown(await s.remoteRow(c.id)),
+    for (final MapEntry(key: name, value: d) in replicas.entries) name: shownName(await d.$2.read(c.id, userId: _u1)),
+    'remote': shownName(await s.remoteRow(c.id)),
   };
   expect(states.values.toSet(), hasLength(1), reason: '${c.id} must be the same everywhere: $states');
   if (c.winner != null) expect(states['remote'], c.winner, reason: c.id);

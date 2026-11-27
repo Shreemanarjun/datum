@@ -46,7 +46,7 @@ void main() {
     expect(const CascadeOptions(timeout: Duration(seconds: 5)), isNotNull);
     expect(CascadeSuccess, isNotNull);
     expect(CascadeFailure, isNotNull);
-    expect(CascadeDeleteResult, isNotNull);
+    expect(CascadeResult, isNotNull);
 
     // Sync capabilities and metadata.
     expect(DeltaSyncCapable, isNotNull);

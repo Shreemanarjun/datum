@@ -49,8 +49,7 @@ class CascadeDeletePlan<T extends DatumEntityInterface> {
 ///
 /// This class is an implementation detail of the manager and is NOT exported
 /// from the package barrel. The public entry points (`cascadeDelete`,
-/// `executeCascadeDeleteWithOptions`, `getDeletePlan`, `deleteCascade`) stay
-/// on [DatumManager] and delegate here.
+/// `getDeletePlan`) stay on [DatumManager] and delegate here.
 class CascadeDeleteCoordinator<T extends DatumEntityInterface> {
   CascadeDeleteCoordinator({
     required this.manager,
@@ -276,61 +275,33 @@ class CascadeDeleteCoordinator<T extends DatumEntityInterface> {
     return results;
   }
 
-  /// Executes the cascade delete plan.
-  Future<CascadeDeleteResult<T>> executeCascadeDeletePlan(
+  /// Reports what [plan] would delete, with progress, without executing it.
+  CascadeSuccess<T> previewCascadeDeletePlan(
     CascadeDeletePlan<T> plan,
-    String userId,
-    DataSource source,
-    bool forceRemoteSync,
-  ) async {
+    CascadeOptions options,
+    CascadeAnalyticsBuilder analyticsBuilder,
+  ) {
     final deletedEntities = <Type, List<DatumEntityInterface>>{};
-    final errors = <String>[];
+    var completed = 0;
 
-    // First, handle setNull operations for BelongsTo relationships
-    await executeSetNullOperations(plan.mainEntity, userId, source, forceRemoteSync, errors);
-
-    // Execute the plan in order: setNull steps patch the foreign key,
-    // delete steps remove the row (same semantics as the progress variant).
     for (final step in plan.steps) {
-      try {
-        if (step.type == CascadeStepType.update && step.updateData != null) {
-          await step.manager.localAdapter.patch(
-            id: step.entity.id,
-            delta: step.updateData!,
-            userId: userId,
-          );
-          step.manager.invalidateMetadataHash(userId);
-          continue;
-        }
-
-        final success = await step.manager.performDeleteWithoutEvents(
-          id: step.entity.id,
-          userId: userId,
-          source: source,
-          forceRemoteSync: forceRemoteSync,
-        );
-
-        if (success) {
-          deletedEntities.putIfAbsent(step.entity.runtimeType, () => []).add(step.entity);
-        } else {
-          errors.add('Failed to delete ${step.entity.runtimeType}:${step.entity.id}');
-        }
-      } catch (e) {
-        errors.add('Error deleting ${step.entity.runtimeType}:${step.entity.id}: $e');
-      }
+      deletedEntities.putIfAbsent(step.entity.runtimeType, () => []).add(step.entity);
+      analyticsBuilder.recordEntityDeleted(step.entity.runtimeType);
+      completed++;
+      options.onProgress?.call(_progressFor(step, completed, plan.steps.length, 'Planning deletion of'));
     }
 
-    return CascadeDeleteResult<T>(
-      success: errors.isEmpty,
+    analyticsBuilder.completeOperation();
+    return CascadeSuccess<T>(
       entity: plan.mainEntity,
       deletedEntities: deletedEntities,
       restrictedRelations: plan.restrictedRelations,
-      errors: errors,
+      analytics: analyticsBuilder.build(),
     );
   }
 
-  /// Executes cascade delete plan with progress tracking and cancellation support.
-  Future<CascadeDeleteResult<T>> executeCascadeDeletePlanWithProgress(
+  /// Executes the cascade delete plan with progress tracking and cancellation support.
+  Future<CascadeResult<T>> executeCascadeDeletePlan(
     CascadeDeletePlan<T> plan,
     String userId,
     DataSource source,
@@ -350,8 +321,14 @@ class CascadeDeleteCoordinator<T extends DatumEntityInterface> {
           forceRemoteSync: forceRemoteSync,
         );
 
+    // BelongsTo setNull is the plan's first step: an abort skips it, its failure stops the plan.
+    if (_abortReason(options, startTime) == null) {
+      await executeSetNullOperations(plan.mainEntity, userId, source, forceRemoteSync, errors);
+    }
+    final steps = errors.isEmpty || options.allowPartialDeletes ? plan.steps : const <CascadeDeleteStep>[];
+
     // Execute deletes in the planned order
-    for (final step in plan.steps) {
+    for (final step in steps) {
       final abortReason = _abortReason(options, startTime);
       if (abortReason != null) {
         analyticsBuilder.recordError();
@@ -375,12 +352,20 @@ class CascadeDeleteCoordinator<T extends DatumEntityInterface> {
       options.onProgress?.call(_progressFor(step, completed, plan.steps.length));
     }
 
-    return CascadeDeleteResult<T>(
-      success: errors.isEmpty,
+    analyticsBuilder.completeOperation();
+    if (errors.isNotEmpty) {
+      return CascadeFailure<T>(
+        entity: plan.mainEntity,
+        error: CascadeError.deleteFailed(T.toString(), plan.mainEntity.id, errors.join(', ')),
+        errors: errors,
+        deletedEntities: deletedEntities,
+      );
+    }
+    return CascadeSuccess<T>(
       entity: plan.mainEntity,
       deletedEntities: deletedEntities,
       restrictedRelations: plan.restrictedRelations,
-      errors: errors,
+      analytics: analyticsBuilder.build(),
     );
   }
 
@@ -444,13 +429,13 @@ String? _abortReason(CascadeOptions options, DateTime startTime) {
   return null;
 }
 
-CascadeProgress _progressFor(CascadeDeleteStep step, int completed, int total) {
+CascadeProgress _progressFor(CascadeDeleteStep step, int completed, int total, [String? verb]) {
   final typeName = step.entity.runtimeType.toString();
   return CascadeProgress(
     completed: completed,
     total: total,
     currentEntityType: typeName,
     currentEntityId: step.entity.id,
-    message: step.type == CascadeStepType.delete ? 'Deleting $typeName' : 'Updating $typeName',
+    message: '${verb ?? (step.type == CascadeStepType.delete ? 'Deleting' : 'Updating')} $typeName',
   );
 }

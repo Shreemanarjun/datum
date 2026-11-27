@@ -1155,6 +1155,10 @@ void main() async {
             () => localAdapter.readByIds([remoteItem.id], userId: userId),
           ).thenAnswer((_) async => {remoteItem.id: localItem});
           when(() => localAdapter.update(any())).thenAnswer((_) async {});
+          // The local row wins at the remote's version: it is saved one above.
+          when(
+            () => localAdapter.patch(id: 'e1', delta: any(named: 'delta'), userId: userId),
+          ).thenAnswer((_) async => localItem.copyWith(version: remoteItem.version + 1));
           when(
             () => localAdapter.readAll(userId: any(named: 'userId')),
           ).thenAnswer((_) async => []);

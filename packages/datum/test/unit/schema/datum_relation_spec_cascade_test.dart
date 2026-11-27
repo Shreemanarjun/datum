@@ -578,7 +578,7 @@ void main() {
 
     final blocked = await libraries.cascadeDelete(id: 'L1', userId: 'u1');
     expect(blocked.success, isFalse);
-    expect(blocked.errors, contains('Delete restricted by relationships'));
+    expect(blocked.errors, contains('Cannot delete due to restrict constraint on relation "${Library.gemsRel.name}"'));
     expect(blocked.restrictedRelations[Library.gemsRel.name]?.map((e) => e.id).toList(), ['gm1']);
     expect(blocked.totalDeleted, 0);
     expect(await libraries.read('L1', userId: 'u1'), isNotNull);
@@ -605,11 +605,7 @@ void main() {
     // A negative timeout is deterministically exceeded on the first check
     // (elapsed time is never negative), unlike Duration.zero which races
     // microsecond clock resolution.
-    final result = await libraries.executeCascadeDeleteWithOptions(
-      'L1',
-      'u1',
-      const CascadeOptions(timeout: Duration(microseconds: -1)),
-    );
+    final result = await libraries.cascadeDelete(id: 'L1', userId: 'u1', options: const CascadeOptions(timeout: Duration(microseconds: -1)));
 
     expect(result, isA<CascadeFailure<Library>>());
     expect((result as CascadeFailure<Library>).errors, contains('Operation timed out'));

@@ -219,6 +219,9 @@ void main() {
         when(
           () => localAdapter.read(initialEntity.id, userId: 'user1'),
         ).thenAnswer((_) async => initialEntity);
+        // The scripted store holds what its reads and patches return.
+        var stored = initialEntity;
+        when(() => localAdapter.readAll(userId: 'user1')).thenAnswer((_) async => [stored]);
 
         when(() => remoteAdapter.create(any())).thenAnswer((_) async {});
         when(() => localAdapter.removePendingOperation(any())).thenAnswer((
@@ -257,7 +260,7 @@ void main() {
             delta: any(named: 'delta'),
             userId: any(named: 'userId'),
           ),
-        ).thenAnswer((_) async => updatedEntity);
+        ).thenAnswer((_) async => stored = updatedEntity);
         await manager.push(item: updatedEntity, userId: 'user1');
 
         // Update the stub to reflect the new pending 'update' operation.
@@ -429,6 +432,9 @@ void main() {
       when(
         () => localAdapter.read(initialEntity.id, userId: 'user1'),
       ).thenAnswer((_) async => initialEntity);
+      // The scripted store holds what its reads and patches return.
+      var stored = initialEntity;
+      when(() => localAdapter.readAll(userId: 'user1')).thenAnswer((_) async => [stored]);
       when(() => remoteAdapter.create(any())).thenAnswer((_) async {});
       when(() => localAdapter.getPendingOperations('user1')).thenAnswer(
         (_) async => [
@@ -447,6 +453,9 @@ void main() {
 
       // 2. ACT: Update and push, but make the patch fail once.
       final updatedEntity = initialEntity.copyWith(name: 'Updated Name');
+      when(
+        () => localAdapter.patch(id: any(named: 'id'), delta: any(named: 'delta'), userId: any(named: 'userId')),
+      ).thenAnswer((_) async => stored = updatedEntity);
       await manager.push(item: updatedEntity, userId: 'user1');
 
       when(

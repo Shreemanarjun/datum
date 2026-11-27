@@ -31,6 +31,7 @@ import 'package:datum/source/core/resolver/conflict_resolution.dart';
 import 'package:datum/source/core/utils/hash_generator.dart';
 import 'package:datum/source/utils/connectivity_checker.dart';
 import 'package:datum/source/utils/datum_logger.dart';
+import 'package:datum/source/utils/event_loop_budget.dart';
 import 'package:datum/source/core/engine/metadata_hash_cache.dart';
 
 import 'package:signals_core/signals_core.dart';
@@ -86,8 +87,21 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
   }) : hashCache = hashCache ?? MetadataHashCache();
 
   /// Cached per-user content hash/count; shared with the owning manager so
-  /// its CRUD chokepoints can invalidate entries.
+  /// its CRUD chokepoints can keep entries up to date.
   final MetadataHashCache hashCache;
+
+  /// Whether a cached content hash is also checked against a full recompute.
+  /// On when asserts are; a test that measures the cached path turns it off.
+  static bool verifiesContentHash = _assertsEnabled();
+
+  /// Whole-store reads by the engines of this isolate, counted for tests: a
+  /// sync of a store that has synced before adds none.
+  static int wholeStoreReads = 0;
+
+  Future<List<T>> _readAll(String userId) {
+    wholeStoreReads++;
+    return localAdapter.readAll(userId: userId);
+  }
 
   /// Checks if the active user has changed and emits an event if so.
   Future<void> checkForUserSwitch(String newUserId) async {
@@ -209,6 +223,9 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
       return (result, generatedEvents);
     } catch (e, stack) {
       _failCycle(userId, e, stack, generatedEvents);
+    } finally {
+      // An idle engine must not keep the queue as the pull loaded it.
+      _queuedView = null;
     }
   }
 
@@ -401,12 +418,15 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
 
     // The main `synchronize` method has a try-catch that will handle any
     // exceptions thrown by the execution strategy.
+    final budget = EventLoopBudget();
     await config.syncExecutionStrategy.execute(
       groups,
       (DatumSyncOperation<T> op) async {
         final size = await _processPendingOperation(op, generatedEvents: generatedEvents);
         cumulativeBytesPushed += size;
         bytesPushed += size;
+        // Here, so it holds for every execution strategy.
+        await budget.pause();
       },
       () => statusSignal.peek().status != DatumSyncStatus.syncing,
       (completed, total) {
@@ -717,6 +737,7 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
     final remoteItemsStream = _streamRemoteItems(userId, scope, allowDelta: !detectDeletions && !_isForced(options));
     final remoteBatch = <T>[];
     final seenRemoteIds = detectDeletions ? <String>{} : null;
+    final budget = EventLoopBudget();
 
     await for (final remoteItem in remoteItemsStream) {
       seenRemoteIds?.add(remoteItem.id);
@@ -736,6 +757,7 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
         cumulativeBytesPulled += batchBytes;
         processedCount += remoteBatch.length;
         remoteBatch.clear();
+        await budget.pause();
 
         // Check if sync was cancelled
         if (statusSignal.peek().status != DatumSyncStatus.syncing) break;
@@ -776,7 +798,7 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
     DatumSyncOptions<T>? options,
     List<DatumSyncEvent<T>> generatedEvents,
   ) async {
-    final localItems = await localAdapter.readAll(userId: userId);
+    final localItems = await _readAll(userId);
     if (localItems.isEmpty) return;
 
     final pending = await localAdapter.getPendingOperations(userId);
@@ -807,8 +829,7 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
       final resolution = await resolver.resolve(local: local, remote: null, context: context);
       switch (resolution.strategy) {
         case DatumResolutionStrategy.takeRemote:
-          await localAdapter.delete(local.id, userId: userId);
-          hashCache.invalidate(userId);
+          if (await localAdapter.delete(local.id, userId: userId)) hashCache.apply(userId, before: local);
           logger.info('Applied remote deletion for ${local.id} (resolver: ${resolver.name}).');
         case DatumResolutionStrategy.takeLocal || DatumResolutionStrategy.merge:
           // Local survives: push it so the remote converges instead of the
@@ -1095,13 +1116,13 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
     int cumulativeBytesSoFar,
   ) async {
     final sorted = await _sortRemoteBatch(remoteBatch, userId, options, generatedEvents, processedCount, cumulativeBytesSoFar);
-    await _applyPulledWrites(userId, sorted.toCreate, sorted.toUpdate, sorted.deviceOnly);
+    await _applyPulledWrites(userId, sorted.toCreate, sorted.toUpdate, sorted.locals);
     return sorted.bytes;
   }
 
   /// Decides what each remote row means for the local store: resolves the
   /// conflicts, and returns the rows to create or update as they are.
-  Future<({List<T> toCreate, List<T> toUpdate, Map<String, Set<String>> deviceOnly, int bytes})> _sortRemoteBatch(
+  Future<({List<T> toCreate, List<T> toUpdate, Map<String, T> locals, int bytes})> _sortRemoteBatch(
     List<T> remoteBatch,
     String userId,
     DatumSyncOptions<T>? options,
@@ -1178,28 +1199,30 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
       }
     }
 
-    return (toCreate: toCreate, toUpdate: toUpdate, deviceOnly: _deviceOnlyOf(toUpdate, localItemsMap), bytes: batchBytes);
+    return (toCreate: toCreate, toUpdate: toUpdate, locals: localItemsMap, bytes: batchBytes);
   }
 
-  /// id -> the device-only fields of the local row each update will replace.
-  Map<String, Set<String>> _deviceOnlyOf(List<T> toUpdate, Map<String, T> locals) => {
-        for (final item in toUpdate)
-          if (locals[item.id]?.deviceOnlyFields case final fields? when fields.isNotEmpty) item.id: fields,
-      };
-
-  /// Commits a pull batch's non-conflicting writes in bulk.
-  Future<void> _applyPulledWrites(String userId, List<T> toCreate, List<T> toUpdate, Map<String, Set<String>> deviceOnly) async {
+  /// Commits a pull batch's non-conflicting writes in bulk. [locals] holds
+  /// the local rows the updates replace, by id.
+  Future<void> _applyPulledWrites(String userId, List<T> toCreate, List<T> toUpdate, Map<String, T> locals) async {
     if (toCreate.isNotEmpty) await localAdapter.createAll(toCreate);
-    final replaced = [
-      for (final item in toUpdate)
-        if (!deviceOnly.containsKey(item.id)) item
-    ];
+    bool keepsFields(T item) => locals[item.id]?.deviceOnlyFields.isNotEmpty ?? false;
+    final replaced = toUpdate.whereNot(keepsFields).toList();
     if (replaced.isNotEmpty) await localAdapter.updateAll(replaced);
-    for (final item in toUpdate) {
-      final keep = deviceOnly[item.id];
-      if (keep != null) await _patchShared(item, keep);
+    for (final item in toUpdate.where(keepsFields)) {
+      await _patchShared(item, locals[item.id]!.deviceOnlyFields);
     }
-    if (toCreate.isNotEmpty || toUpdate.isNotEmpty) hashCache.invalidate(userId);
+    await _hashWritten(userId, [...toCreate, ...toUpdate], locals);
+  }
+
+  /// Applies rows just written to the cached content hash. They are read
+  /// back: a store may round what it was given (a time to milliseconds).
+  Future<void> _hashWritten(String userId, List<T> written, Map<String, T> before) async {
+    if (written.isEmpty) return;
+    final stored = hashCache.tracks(userId) ? await localAdapter.readByIds([for (final row in written) row.id], userId: userId) : const <String, Never>{};
+    for (final row in written) {
+      hashCache.apply(userId, before: before[row.id], after: stored[row.id]);
+    }
   }
 
   /// Saves [remote] over the local row, leaving the [keep] fields (the local
@@ -1207,10 +1230,12 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
   Future<void> _patchShared(T remote, Set<String> keep) =>
       localAdapter.patch(id: remote.id, delta: remote.toDatumMap()..removeWhere((key, _) => keep.contains(key)), userId: remote.userId);
 
-  /// Saves [remote] over [local], keeping [local]'s device-only fields.
-  Future<void> _replaceLocal(T remote, T? local) async {
+  /// Saves [remote] over [local] for [userId], keeping [local]'s device-only
+  /// fields.
+  Future<void> _replaceLocal(String userId, T remote, T? local) async {
     final keep = local?.deviceOnlyFields ?? const <String>{};
     keep.isEmpty ? await localAdapter.update(remote) : await _patchShared(remote, keep);
+    await _hashWritten(userId, [remote], {if (local != null) remote.id: local});
   }
 
   /// Routes a pulled item's conflict through the resolver and applies the
@@ -1246,11 +1271,10 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
         // Local wins, but the remote still differs: queue a push of the
         // winner so the remote converges.
         final winner = resolution.resolvedData ?? localItem;
-        if (winner != null) await _queueWinner(pull, winner, remoteItem.version);
+        if (winner != null) await _queueWinner(pull, await _aboveRemote(pull.userId, winner, localItem, remoteItem), remoteItem.version);
       case DatumResolutionStrategy.takeRemote:
         // The resolver may have transformed the value (`useRemote(tweaked)`).
-        await _replaceLocal(resolution.resolvedData ?? remoteItem, localItem);
-        hashCache.invalidate(pull.userId);
+        await _replaceLocal(pull.userId, resolution.resolvedData ?? remoteItem, localItem);
         // The losing local ops must not push over the winner afterwards.
         await _dropQueued(pull, context.entityId);
       case DatumResolutionStrategy.merge:
@@ -1259,7 +1283,7 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
         }
         final merged = resolution.resolvedData!;
         await localAdapter.update(merged);
-        hashCache.invalidate(pull.userId);
+        await _hashWritten(pull.userId, [merged], {if (localItem != null) merged.id: localItem});
         // The merged value must also reach the remote, or the merge repeats
         // forever and never propagates to other devices.
         await _queueWinner(pull, merged, remoteItem.version);
@@ -1288,6 +1312,16 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
         conflictsResolved: statusSignal.peek().conflictsResolved + 1,
       ),
     );
+  }
+
+  /// [winner] as a later version of the [remote] row it replaces: at the same
+  /// version, another device's queued edit would upload over it unnoticed.
+  Future<T> _aboveRemote(String userId, T winner, T? local, T remote) async {
+    if (local == null || winner.version > remote.version) return winner;
+    final delta = winner.toDatumMap()..removeWhere((key, _) => local.deviceOnlyFields.contains(key));
+    final later = await localAdapter.patch(id: winner.id, delta: delta..['version'] = remote.version + 1, userId: winner.userId);
+    await _hashWritten(userId, [later], {later.id: local});
+    return later;
   }
 
   /// Removes every operation queued for [entityId]: the resolver's decision
@@ -1513,19 +1547,42 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
     }
   }
 
-  /// The local store's order-independent content hash and item count, cached
-  /// until a write invalidates it.
+  /// The local store's order-independent content hash and item count:
+  /// computed once, then kept up to date by the writes (see [hashCache]).
   Future<({String hash, int count})> _contentHash(String userId) async {
     final cached = config.enableMetadataHashCache ? hashCache.peek(userId) : null;
-    if (cached != null) return cached;
-    final items = await localAdapter.readAll(userId: userId);
-    final maps = [for (final e in items) e.toDatumMap(target: MapTarget.remote)];
-    // Canonicalize + SHA-256 per entity is the heavy part: move large
-    // stores off the calling (UI) isolate.
-    final hash = maps.length < _isolateHashThreshold ? DatumHashGenerator.hashMapsUnordered(maps) : await isolateHelper.run(() => DatumHashGenerator.hashMapsUnordered(maps));
-    hashCache.store(userId, hash: hash, count: items.length);
-    return (hash: hash, count: items.length);
+    if (cached != null && !verifiesContentHash) return cached;
+    final revision = hashCache.revision;
+    final full = await _fullContentHash(userId);
+    // A row written meanwhile may be missing from what was read.
+    if (hashCache.revision != revision) return (cached == null ? null : hashCache.peek(userId)) ?? full;
+    hashCache.store(userId, hash: full.hash, count: full.count);
+    if (cached != null && cached != full) {
+      throw StateError('Content hash of user $userId went stale: kept up to date it is ${cached.hash} (${cached.count} rows), recomputed it is ${full.hash} (${full.count} rows). A row written around the manager needs invalidateMetadataHash.');
+    }
+    return full;
   }
+
+  /// Reads and hashes every row of [userId], in slices that let frames run.
+  Future<({String hash, int count})> _fullContentHash(String userId) async {
+    final items = await _readAll(userId);
+    // Canonicalize + SHA-256 per entity is the heavy part: a large store is
+    // hashed off the calling (UI) isolate, a small one here slice by slice.
+    final inline = items.length < _isolateHashThreshold ? DatumRollingHash() : null;
+    final budget = EventLoopBudget();
+    final maps = <Map<String, dynamic>>[];
+    for (final slice in items.slices(_hashSlice)) {
+      for (final item in slice) {
+        final map = item.toDatumMap(target: MapTarget.remote);
+        inline == null ? maps.add(map) : inline.addMap(map);
+      }
+      await budget.pause();
+    }
+    return (hash: inline?.value ?? await isolateHelper.run<String>(() => DatumHashGenerator.hashMapsUnordered(maps)), count: items.length);
+  }
+
+  /// Rows converted between two looks at the clock.
+  static const _hashSlice = 200;
 
   /// Performs a health check on the local and remote adapters.
   ///
@@ -1698,6 +1755,15 @@ int? _baseVersion(List<DatumSyncOperation> queued) {
     if (base == null || opBase < base) base = opBase;
   }
   return base;
+}
+
+bool _assertsEnabled() {
+  var enabled = false;
+  assert(() {
+    enabled = true;
+    return true;
+  }());
+  return enabled;
 }
 
 /// The later of two optional timestamps (null-tolerant).

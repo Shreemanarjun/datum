@@ -1041,36 +1041,23 @@ class Datum {
   /// - [CascadeDeleteBehavior.none]: No cascading behavior (default)
   ///
   /// The method performs deletes in dependency order to avoid foreign key constraint violations.
+  /// [options] adds a dry run, progress, cancellation, a timeout and partial deletes.
   ///
-  /// Returns a [CascadeDeleteResult] containing information about the operation.
-  Future<CascadeDeleteResult<T>> cascadeDelete<T extends DatumEntityInterface>({
+  /// Returns a [CascadeSuccess], or a [CascadeFailure] that says why.
+  Future<CascadeResult<T>> cascadeDelete<T extends DatumEntityInterface>({
     required String id,
     required String userId,
+    CascadeOptions options = const CascadeOptions(),
     DataSource source = DataSource.local,
     bool forceRemoteSync = false,
   }) async {
     return Datum.manager<T>().cascadeDelete(
       id: id,
       userId: userId,
+      options: options,
       source: source,
       forceRemoteSync: forceRemoteSync,
     );
-  }
-
-  /// Creates a fluent API builder for cascade delete operations.
-  ///
-  /// This provides a convenient way to configure and execute cascading delete operations
-  /// with options like dry-run mode, progress callbacks, cancellation, and timeouts.
-  ///
-  /// Example usage:
-  /// ```dart
-  /// final result = await Datum.deleteCascade<Post>('post-123')
-  ///   .forUser('user-456')
-  ///   .dryRun()
-  ///   .execute();
-  /// ```
-  CascadeDeleteBuilder<T> deleteCascade<T extends DatumEntityInterface>(String entityId) {
-    return Datum.manager<T>().deleteCascade(entityId);
   }
 
   Future<(T, DatumSyncResult<T>)> pushAndSync<T extends DatumEntityInterface>({

@@ -174,7 +174,7 @@ void main() {
       verifyNever(() => localAdapter.update(any()));
     });
 
-    test('keeps the newer local on equal versions AND queues a push-back so the remote converges', () async {
+    test('keeps the newer local on equal versions AND queues it one version above the remote row so the remote converges', () async {
       // Same version + divergent content = concurrent edits (the most common
       // concurrency signature without vector clocks). The old behavior
       // silently skipped the row, stranding the winner on this device
@@ -191,12 +191,16 @@ void main() {
         return [];
       });
       when(() => localAdapter.update(any())).thenAnswer((_) async => remoteItem);
+      when(() => localAdapter.patch(id: '1', delta: any(named: 'delta', that: containsPair('version', 2)), userId: 'user-1')).thenAnswer((_) async => localItem.copyWith(version: 2));
       when(() => queueManager.enqueue(any())).thenAnswer((_) async {});
 
       await engine.synchronize('user-1', options: const DatumSyncOptions(direction: SyncDirection.pullOnly));
 
       verifyNever(() => localAdapter.update(any()));
-      verify(() => queueManager.enqueue(any())).called(1);
+      // Uploaded at the remote row's own version, the winner would pass for
+      // unchanged on a device whose edit started from that row.
+      final queued = verify(() => queueManager.enqueue(captureAny())).captured.single as DatumSyncOperation<TestDatumEntity>;
+      expect((queued.data?.value, queued.data?.version, queued.baseVersion), ('local', 2, 1));
     });
 
     test('DOES overwrite when clocks are null and remote modifiedAt is newer', () async {

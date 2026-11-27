@@ -101,13 +101,13 @@ void main() {
 
       expect(result.success, isFalse);
       expect(result.deletedEntities, isEmpty);
-      expect(result.errors, contains('Failed to delete entity'));
+      expect(result.errors, contains('Failed to delete NonRelationalTestEntity "n2": Delete operation failed'));
     });
 
-    test('executeCascadeDeleteWithOptions returns cancelled failure for a pre-cancelled token', () async {
+    test('cascadeDelete returns cancelled failure for a pre-cancelled token', () async {
       await manager.push(item: entity('n3'), userId: 'u1');
 
-      final result = await manager.deleteCascade('n3').forUser('u1').withCancellation(CancellationToken()..cancel()).execute();
+      final result = await manager.cascadeDelete(id: 'n3', userId: 'u1', options: CascadeOptions(cancellationToken: CancellationToken()..cancel()));
 
       expect(result, isA<CascadeFailure<NonRelationalTestEntity>>());
       expect((result as CascadeFailure<NonRelationalTestEntity>).error.code, 'CANCELLED');
@@ -117,7 +117,7 @@ void main() {
     test('dry run reports the would-be delete without touching storage', () async {
       await manager.push(item: entity('n4'), userId: 'u1');
 
-      final result = await manager.deleteCascade('n4').forUser('u1').dryRun().execute();
+      final result = await manager.cascadeDelete(id: 'n4', userId: 'u1', options: const CascadeOptions(dryRun: true));
 
       expect(result, isA<CascadeSuccess<NonRelationalTestEntity>>());
       expect(result.totalDeleted, 1);
@@ -127,7 +127,7 @@ void main() {
     test('execute deletes the entity and reports success', () async {
       await manager.push(item: entity('n5'), userId: 'u1');
 
-      final result = await manager.deleteCascade('n5').forUser('u1').execute();
+      final result = await manager.cascadeDelete(id: 'n5', userId: 'u1');
 
       expect(result, isA<CascadeSuccess<NonRelationalTestEntity>>());
       expect(result.totalDeleted, 1);
@@ -138,7 +138,7 @@ void main() {
       await manager.push(item: entity('n6'), userId: 'u1');
       localAdapter.deleteReturnsFalse = true;
 
-      final result = await manager.deleteCascade('n6').forUser('u1').execute();
+      final result = await manager.cascadeDelete(id: 'n6', userId: 'u1');
 
       expect(result, isA<CascadeFailure<NonRelationalTestEntity>>());
       expect((result as CascadeFailure<NonRelationalTestEntity>).error.code, 'DELETE_FAILED');
@@ -148,7 +148,7 @@ void main() {
       localAdapter.throwOnReadWithUserId = true;
 
       expect(
-        () => manager.deleteCascade('whatever').forUser('u1').execute(),
+        () => manager.cascadeDelete(id: 'whatever', userId: 'u1'),
         throwsStateError,
       );
     });
@@ -186,7 +186,7 @@ void main() {
     test('a negative timeout aborts the plan with a timeout error', () async {
       await manager.push(item: makeEntity('t1'), userId: 'u1');
 
-      final result = await manager.deleteCascade('t1').forUser('u1').withTimeout(const Duration(seconds: -1)).execute();
+      final result = await manager.cascadeDelete(id: 't1', userId: 'u1', options: const CascadeOptions(timeout: Duration(seconds: -1)));
 
       expect(result, isA<CascadeFailure<TestEntity>>());
       expect(result.errors.join(), contains('Operation timed out'));
@@ -198,7 +198,7 @@ void main() {
       // performDeleteWithoutEvents reads WITHOUT a userId - make that throw.
       localAdapter.throwOnReadWithoutUserId = true;
 
-      final result = await manager.deleteCascade('t2').forUser('u1').execute();
+      final result = await manager.cascadeDelete(id: 't2', userId: 'u1');
 
       expect(result, isA<CascadeFailure<TestEntity>>());
       expect(result.errors.join(), contains('Error deleting'));

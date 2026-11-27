@@ -13,8 +13,9 @@ Design notes for the sync rules: `doc/SYNC_ENGINE_AUDIT.md`.
 - `watchById(id, {userId, includeDeleted})`: `userId` is named.
 - `LocalAdapter` gains `getMigrationHistory()` and `recordMigration()`.
 - `DatumSyncEngine(statusSignal:, metadataSignal:)` replace the two subjects; `DatumSyncStatusSnapshot` no longer extends `Equatable`.
-- rxdart is no longer a dependency.
+- rxdart, `async` and `async_queue` are no longer dependencies.
 - `updateAndSync` is removed (it was `pushAndSync`); `datum.dart` no longer exports the facade's internal file.
+- `cascadeDelete(id:, userId:, options: CascadeOptions(...))` replaces `deleteCascade(id).forUser(userId)...execute()` and `executeCascadeDeleteWithOptions`; it returns `CascadeResult` (`CascadeDeleteResult` and `CascadeDeleteBuilder` are removed).
 - `DatumConfig.useIsolateSync` is removed: it copied the live adapters into the worker isolate and could not work with real stores.
 - `IsolateStrategy` is removed: it could not be sent to an isolate with a real engine. `DatumLogger.getWorkerLogger` and the `logger` argument of `DatumSyncExecutionStrategy.execute` go with it.
 
@@ -29,6 +30,7 @@ Design notes for the sync rules: `doc/SYNC_ENGINE_AUDIT.md`.
 - A store newer than `DatumConfig.schemaVersion` is refused when the app versions its schema.
 - A status written again with equal content notifies nobody.
 - `saveMany` and `deleteMany` run in one local transaction: a store that has transactions saves every row or none. `saveMany(userId:)` is optional, like `push`.
+- `cascadeDelete` stops at the first failed step and after `CascadeOptions.timeout` (30 s) unless its options say otherwise; a failure is a `CascadeFailure` with a `CascadeError` code, the blockers and what was deleted.
 
 ## Added
 
@@ -61,6 +63,7 @@ Design notes for the sync rules: `doc/SYNC_ENGINE_AUDIT.md`.
 - A lost acknowledgement no longer makes the device's own upload look like another device's change.
 - A held-back entity's later operation could overtake it inside a batch.
 - An edit queued as a delta could be uploaded as a full row inside a bulk update.
+- A cascade delete that failed, timed out or was cancelled still announced the entity as deleted.
 - `backoffStrategy`, `includeDeletes`, `resolveConflicts` and `overrideBatchSize` were ignored.
 - Soft deletes and tombstone filtering assumed camelCase keys.
 - The default `diff` sent local-format values to the remote.
