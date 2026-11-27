@@ -132,7 +132,8 @@ void main() {
     preservesUnknownColumns: false,
   );
 
-  runSyncConformanceMatrix(name: name, createLocal: _open, reopenLocal: (crashed) => _open(crashed as _KeyValueAdapter));
+  // Its getPendingOperations reads and decodes 2,000 values in one stretch: 14 to 21 ms here.
+  runSyncConformanceMatrix(name: name, createLocal: _open, reopenLocal: (crashed) => _open(crashed as _KeyValueAdapter), uploadStall: const Duration(milliseconds: 32));
 
   // The sync of the 20,000 queued operations takes about 0.8 s on an M1 Pro.
   runLargeQueueConformanceTests(name: name, createLocal: _open, syncBudget: const Duration(seconds: 20));

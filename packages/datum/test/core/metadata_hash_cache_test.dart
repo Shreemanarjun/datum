@@ -20,6 +20,14 @@ class _CountingLocalAdapter extends MockLocalAdapter<TestEntity> {
   }
 }
 
+/// A store with transactions whose disk is full for the row `full`.
+class _FullDisk extends InMemoryLocalAdapter<TestEntity> {
+  _FullDisk() : super(fromMap: TestEntity.fromJson);
+
+  @override
+  Future<void> create(TestEntity entity) => entity.id == 'full' ? throw StateError('disk full') : super.create(entity);
+}
+
 TestEntity _entity(String id, {int value = 0}) => TestEntity(
       id: id,
       userId: 'u1',
@@ -58,6 +66,29 @@ void main() {
       expect(cache.peek('u1'), isNull);
       expect(cache.peek('u2'), isNull);
     });
+  });
+
+  // Asserts are on: every sync below also recomputes the hash and compares.
+  test('rows rolled back with a failed saveMany leave the content hash as the store is', () async {
+    final local = _FullDisk();
+    final manager = DatumManager<TestEntity>(
+      localAdapter: local,
+      remoteAdapter: MockRemoteAdapter<TestEntity>(fromJson: TestEntity.fromJson),
+      connectivity: const OnlineConnectivity(),
+      datumConfig: const DatumConfig<TestEntity>(enableLogging: false),
+    );
+    await manager.initialize();
+    addTearDown(manager.dispose);
+    await manager.push(item: _entity('a'), userId: 'u1');
+    await manager.synchronize('u1');
+
+    await expectLater(manager.saveMany(items: [_entity('b'), _entity('full')], userId: 'u1'), throwsStateError);
+    expect((await local.readAll(userId: 'u1')).map((e) => e.id), ['a'], reason: 'the row saved before the failure was rolled back');
+    await manager.deleteMany(['a'], userId: 'u1');
+    await manager.synchronize('u1');
+
+    final metadata = (await local.getSyncMetadata('u1'))!;
+    expect(metadata.dataHash, const DatumHashGenerator().hashEntitiesUnordered(await local.readAll(userId: 'u1')));
   });
 
   group('engine metadata hash caching', () {

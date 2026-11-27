@@ -392,7 +392,10 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
     int bytesPushed = 0;
     _blockedEntityIds.clear();
     _retryAfter = null;
+    final budget = EventLoopBudget();
     final pending = await queueManager.getPending(userId);
+    // A long queue is a long read: let a frame through before working on it.
+    await budget.pause();
     // Parked ops, and deletes held back by `includeDeletes: false`, stay
     // queued; nothing later for the same entity may overtake them.
     final holdDeletes = options?.includeDeletes == false;
@@ -418,7 +421,6 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
 
     // The main `synchronize` method has a try-catch that will handle any
     // exceptions thrown by the execution strategy.
-    final budget = EventLoopBudget();
     await config.syncExecutionStrategy.execute(
       groups,
       (DatumSyncOperation<T> op) async {
@@ -745,6 +747,8 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
 
       // Process batch when it reaches the batch size
       if (remoteBatch.length >= _batchSize(options)) {
+        // Before the batch, not after: the first one follows the remote's read.
+        await budget.pause();
         final batchBytes = await _processRemoteBatch(
           remoteBatch,
           userId,
@@ -757,7 +761,6 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
         cumulativeBytesPulled += batchBytes;
         processedCount += remoteBatch.length;
         remoteBatch.clear();
-        await budget.pause();
 
         // Check if sync was cancelled
         if (statusSignal.peek().status != DatumSyncStatus.syncing) break;
@@ -1205,12 +1208,18 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
   /// Commits a pull batch's non-conflicting writes in bulk. [locals] holds
   /// the local rows the updates replace, by id.
   Future<void> _applyPulledWrites(String userId, List<T> toCreate, List<T> toUpdate, Map<String, T> locals) async {
-    if (toCreate.isNotEmpty) await localAdapter.createAll(toCreate);
     bool keepsFields(T item) => locals[item.id]?.deviceOnlyFields.isNotEmpty ?? false;
     final replaced = toUpdate.whereNot(keepsFields).toList();
-    if (replaced.isNotEmpty) await localAdapter.updateAll(replaced);
-    for (final item in toUpdate.where(keepsFields)) {
-      await _patchShared(item, locals[item.id]!.deviceOnlyFields);
+    try {
+      if (toCreate.isNotEmpty) await localAdapter.createAll(toCreate);
+      if (replaced.isNotEmpty) await localAdapter.updateAll(replaced);
+      for (final item in toUpdate.where(keepsFields)) {
+        await _patchShared(item, locals[item.id]!.deviceOnlyFields);
+      }
+    } catch (_) {
+      // A store without transactions may have saved some of the rows.
+      hashCache.invalidate(userId);
+      rethrow;
     }
     await _hashWritten(userId, [...toCreate, ...toUpdate], locals);
   }
@@ -1550,12 +1559,13 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
   /// The local store's order-independent content hash and item count:
   /// computed once, then kept up to date by the writes (see [hashCache]).
   Future<({String hash, int count})> _contentHash(String userId) async {
-    final cached = config.enableMetadataHashCache ? hashCache.peek(userId) : null;
+    if (!config.enableMetadataHashCache) return _fullContentHash(userId);
+    final cached = hashCache.peek(userId);
     if (cached != null && !verifiesContentHash) return cached;
     final revision = hashCache.revision;
     final full = await _fullContentHash(userId);
     // A row written meanwhile may be missing from what was read.
-    if (hashCache.revision != revision) return (cached == null ? null : hashCache.peek(userId)) ?? full;
+    if (hashCache.revision != revision) return hashCache.peek(userId) ?? full;
     hashCache.store(userId, hash: full.hash, count: full.count);
     if (cached != null && cached != full) {
       throw StateError('Content hash of user $userId went stale: kept up to date it is ${cached.hash} (${cached.count} rows), recomputed it is ${full.hash} (${full.count} rows). A row written around the manager needs invalidateMetadataHash.');
@@ -1565,11 +1575,12 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
 
   /// Reads and hashes every row of [userId], in slices that let frames run.
   Future<({String hash, int count})> _fullContentHash(String userId) async {
+    // Started before the read: the store may hold the isolate for it.
+    final budget = EventLoopBudget();
     final items = await _readAll(userId);
     // Canonicalize + SHA-256 per entity is the heavy part: a large store is
     // hashed off the calling (UI) isolate, a small one here slice by slice.
     final inline = items.length < _isolateHashThreshold ? DatumRollingHash() : null;
-    final budget = EventLoopBudget();
     final maps = <Map<String, dynamic>>[];
     for (final slice in items.slices(_hashSlice)) {
       for (final item in slice) {
@@ -1672,6 +1683,8 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
     try {
       final refused = await DatumWriteContext.run([for (final op in batch.operations) op.id], () => _sendBatch(batch));
 
+      // A dequeue may be a store write that completes at once (a SQLite commit).
+      final budget = EventLoopBudget();
       for (final op in batch.operations) {
         if (refused.contains(op.entityId)) {
           _refuse(op);
@@ -1679,6 +1692,7 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
         }
         await queueManager.dequeue(op.id);
         _notifyPostOperationObservers(op, success: true);
+        await budget.pause();
       }
 
       if (!statusSignal.disposed) {

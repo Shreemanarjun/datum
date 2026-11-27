@@ -209,6 +209,14 @@ else says why.
    fields another device had changed. A delta is always sent as a patch.
 26. **The debounced after-write sync ran again after a slow sync.** It now
    waits for a running sync and starts only if something is still queued.
+27. **Every sync that ran re-read and rehashed the whole store, and its loops
+   held the isolate until they were done.** The content hash is computed once
+   and then updated by each write (with asserts on, every sync recomputes it
+   and compares); the loops let the event loop run after 4 ms of work.
+28. **A resolver's local winner went up at the version of the row it
+   replaced.** A device whose queued edit started from that version took the
+   remote row for unchanged and uploaded over the winner, with no conflict.
+   The winner is saved and uploaded one version above the remote row.
 
 ### What is a conflict now
 

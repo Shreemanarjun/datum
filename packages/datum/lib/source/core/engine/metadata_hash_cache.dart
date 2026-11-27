@@ -10,11 +10,10 @@ import 'package:datum/source/core/utils/hash_generator.dart';
 /// up to date: a write chokepoint that knows the row before and after it
 /// calls [apply], one that does not calls [invalidate].
 ///
-/// Correctness note: writes that bypass both the manager and the adapter's
-/// `changeStream` (out-of-band storage edits) are invisible to the cache —
-/// the same writes are already invisible to queueing and reactivity. The
-/// cache can be disabled wholesale with
-/// `DatumConfig.enableMetadataHashCache: false`.
+/// Correctness note: writes that bypass the manager (out-of-band storage
+/// edits) are invisible to the cache — the same writes are already invisible
+/// to queueing. `DatumManager.invalidateMetadataHash` reports one; the cache
+/// can be disabled wholesale with `DatumConfig.enableMetadataHashCache: false`.
 class MetadataHashCache {
   final Map<String, ({DatumRollingHash hash, int count})> _entries = {};
 

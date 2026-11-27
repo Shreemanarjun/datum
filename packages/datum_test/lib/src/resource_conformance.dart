@@ -70,7 +70,10 @@ Future<void> _pushAll(DatumManager<ConformanceEntity> m, Iterable<ConformanceEnt
 /// storage growth, request budgets and event-loop stalls.
 ///
 /// [createLocal] must return a fresh, initialized, empty adapter each call.
-void runResourceConformanceTests({required String name, required Future<LocalAdapter<ConformanceEntity>> Function() createLocal}) {
+/// [uploadStall] is how long the upload of 2,000 queued operations may hold
+/// the event loop: a frame, unless the store's own read of that queue
+/// (`getPendingOperations`, one call the engine cannot split) takes longer.
+void runResourceConformanceTests({required String name, required Future<LocalAdapter<ConformanceEntity>> Function() createLocal, Duration? uploadStall}) {
   group('$name resource conformance', () {
     final server = LocalSyncServer();
     setUpAll(server.start);
@@ -86,7 +89,8 @@ void runResourceConformanceTests({required String name, required Future<LocalAda
     _leakTests(server, createLocal);
     _memoryAndStorageTests(server, createLocal);
     _networkAndLoopTests(server, createLocal);
-    _releaseBuildTests(server, createLocal);
+    _frameTests(server, createLocal, uploadStall ?? _frame);
+    _idleSyncTests(server, createLocal);
   });
 }
 
@@ -241,10 +245,10 @@ void _networkAndLoopTests(LocalSyncServer server, Future<LocalAdapter<Conformanc
 const _frame = Duration(milliseconds: 16);
 
 // The smallest of three runs is checked: one GC pause or a busy machine can stretch a single gap.
-void _expectNoFrameHeld(String what, List<Duration> stalls) {
+void _expectNotHeld(String what, List<Duration> stalls, [Duration bound = _frame]) {
   // ignore: avoid_print
   print('[resource] $what: longest event-loop stall of each run ${[for (final s in stalls) (s.inMicroseconds / 1000).toStringAsFixed(1)]} ms');
-  expect(stalls.reduce((a, b) => a < b ? a : b), lessThan(_frame), reason: 'longest event-loop stall of each run: $stalls');
+  expect(stalls.reduce((a, b) => a < b ? a : b), lessThan(bound), reason: 'longest event-loop stall of each run: $stalls');
 }
 
 /// A store of 5,000 rows that has synced once.
@@ -257,14 +261,17 @@ Future<DatumManager<ConformanceEntity>> _bootLargeStore(LocalSyncServer server, 
   return manager;
 }
 
-/// What a release build does: the check of the content hash that runs with
-/// asserts re-reads the whole store on every sync.
-void _releaseBuildTests(LocalSyncServer server, Future<LocalAdapter<ConformanceEntity>> Function() createLocal) {
-  group('as in a release build:', () {
-    setUp(() => DatumSyncEngine.verifiesContentHash = false);
-    tearDown(() => DatumSyncEngine.verifiesContentHash = true);
+/// Runs [tests] as a release build would: the check of the content hash that
+/// asserts add re-reads the whole store on every sync.
+void _asInRelease(void Function() tests) => group('as in a release build:', () {
+  setUp(() => DatumSyncEngine.verifiesContentHash = false);
+  tearDown(() => DatumSyncEngine.verifiesContentHash = true);
+  tests();
+});
 
-    test('a 2,000-row pull never holds the event loop for a frame', () async {
+void _frameTests(LocalSyncServer server, Future<LocalAdapter<ConformanceEntity>> Function() createLocal, Duration uploadStall) {
+  _asInRelease(() {
+    test('a 2,000-row pull never holds the event loop for 16 ms', () async {
       for (var i = 0; i < 2000; i++) {
         server.seed(_u1, _item('p$i').toDatumMap(target: MapTarget.remote));
       }
@@ -277,10 +284,10 @@ void _releaseBuildTests(LocalSyncServer server, Future<LocalAdapter<ConformanceE
         expect(await manager.readAll(userId: _u1), hasLength(2000));
         stalls.add(stall);
       }
-      _expectNoFrameHeld('2,000-row pull', stalls);
+      _expectNotHeld('2,000-row pull', stalls);
     });
 
-    test('a sync after one write to a 5,000-row store never holds the event loop for a frame', () async {
+    test('a sync after one write to a 5,000-row store never holds the event loop for 16 ms', () async {
       final manager = await _bootLargeStore(server, createLocal);
       final stalls = <Duration>[];
       for (var run = 0; run < 3; run++) {
@@ -289,10 +296,10 @@ void _releaseBuildTests(LocalSyncServer server, Future<LocalAdapter<ConformanceE
         expect((result.failedCount, result.syncedCount), (0, 1));
         stalls.add(stall);
       }
-      _expectNoFrameHeld('sync after one write, 5,000 rows', stalls);
+      _expectNotHeld('sync after one write, 5,000 rows', stalls);
     });
 
-    test('an upload of 2,000 queued operations never holds the event loop for a frame', () async {
+    test('an upload of 2,000 queued operations never holds the event loop for ${uploadStall.inMilliseconds} ms', () async {
       final stalls = <Duration>[];
       for (var run = 0; run < 3; run++) {
         server
@@ -308,10 +315,10 @@ void _releaseBuildTests(LocalSyncServer server, Future<LocalAdapter<ConformanceE
         stalls.add(stall);
       }
       expect(server.storage[_u1], hasLength(2000));
-      _expectNoFrameHeld('upload of 2,000 operations', stalls);
+      _expectNotHeld('upload of 2,000 operations', stalls, uploadStall);
     });
 
-    test('500 live changes arriving together never hold the event loop for a frame', () async {
+    test('500 live changes arriving together never hold the event loop for 16 ms', () async {
       final manager = await _boot(await createLocal(), server, live: true);
       addTearDown(manager.dispose);
       var applied = 0;
@@ -334,14 +341,21 @@ void _releaseBuildTests(LocalSyncServer server, Future<LocalAdapter<ConformanceE
         stalls.add(stall);
       }
       expect(await manager.readAll(userId: _u1), hasLength(1500));
-      _expectNoFrameHeld('500 live changes', stalls);
+      _expectNotHeld('500 live changes', stalls);
     });
+  });
+}
 
+void _idleSyncTests(LocalSyncServer server, Future<LocalAdapter<ConformanceEntity>> Function() createLocal) {
+  _asInRelease(() {
     test('an idle sync of a large store reads no rows', () async {
+      final before = DatumSyncEngine.wholeStoreReads;
       final manager = await _bootLargeStore(server, createLocal);
       final reads = DatumSyncEngine.wholeStoreReads;
+      expect(reads, before + 1, reason: 'the first sync of a store reads it whole, once');
 
-      expect((await manager.synchronize(_u1)).failedCount, 0, reason: 'nothing changed');
+      final idle = await manager.synchronize(_u1);
+      expect((idle.failedCount, idle.wasSkipped), (0, false), reason: 'nothing changed, and the cycle ran');
       await manager.push(item: _item('w'));
       expect((await manager.synchronize(_u1)).syncedCount, 1, reason: 'one local write');
       expect(DatumSyncEngine.wholeStoreReads, reads, reason: 'only the first sync of a store reads it whole');
@@ -355,13 +369,12 @@ void _releaseBuildTests(LocalSyncServer server, Future<LocalAdapter<ConformanceE
       expect(DatumSyncEngine.wholeStoreReads, reads);
       // ignore: avoid_print
       print('[resource] 50 syncs of a 5,000-row store grew resident memory by ${grownMb.toStringAsFixed(1)} MB');
-      expect(grownMb, lessThan(_idleSyncGrowthMb), reason: 'resident memory grew by ${grownMb.toStringAsFixed(1)} MB over 50 syncs');
+      // The process is shared with the suites running beside this one: measured
+      // between -9 and +10 MB on the four bundled stores, bound three times that.
+      expect(grownMb, lessThan(30), reason: 'resident memory grew by ${grownMb.toStringAsFixed(1)} MB over 50 syncs');
     });
   });
 }
-
-// ponytail: placeholder until measured per store.
-const _idleSyncGrowthMb = 1000;
 
 extension<T> on T {
   void let(void Function(T) f) => f(this);

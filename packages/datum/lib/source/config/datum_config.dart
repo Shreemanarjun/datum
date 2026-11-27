@@ -210,15 +210,15 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
   /// if you have measured a need and understand those trade-offs.
   final bool enableQueryCache;
 
-  /// Whether to cache the per-user content hash used when stamping sync
-  /// metadata, so an idle sync cycle skips an O(n) `readAll` + rehash of the
-  /// whole local dataset.
+  /// Whether to keep the per-user content hash used when stamping sync
+  /// metadata, so a sync cycle skips an O(n) `readAll` + rehash of the whole
+  /// local dataset.
   ///
-  /// Defaults to **true**. Every write that flows through the manager, the
-  /// sync engine, or an adapter `changeStream` invalidates the cache. Disable
-  /// only if something writes to local storage completely out-of-band (no
-  /// manager, no change stream) — such writes are invisible to the cache the
-  /// same way they are invisible to queueing and reactivity.
+  /// Defaults to **true**. Every write that flows through the manager or the
+  /// sync engine updates the hash. A row written straight to the local store
+  /// is invisible to it, the same way it is invisible to queueing: call
+  /// `DatumManager.invalidateMetadataHash` after such a write, or disable
+  /// this.
   final bool enableMetadataHashCache;
 
   /// Whether the pull phase may use **incremental pulls** when the remote

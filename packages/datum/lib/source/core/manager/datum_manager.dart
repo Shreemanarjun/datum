@@ -180,11 +180,12 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
   /// the engine never re-reads the store for the content hash.
   MetadataHashCache get _metadataHashCache => _cacheCoordinator.metadataHashCache;
 
-  /// Invalidates the cached sync-metadata content hash for [userId].
+  /// Drops the cached sync-metadata content hash for [userId]: the next sync
+  /// recomputes it from the store.
   ///
-  /// Called automatically by every manager write path; exposed so other
-  /// managers (cascade deletes touch foreign adapters directly) and advanced
-  /// adapters can signal out-of-band local writes.
+  /// For a write the manager cannot follow row by row: other managers
+  /// (cascade deletes touch foreign adapters directly) and code that writes
+  /// to the local store out-of-band call it.
   void invalidateMetadataHash(String userId) => _metadataHashCache.invalidate(userId);
 
   /// Gets the sync engine, initializing it lazily if needed.
@@ -594,8 +595,10 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     List<DatumChangeDetail<T>> changes,
     DataSource source,
   ) async {
-    // 1. Clean up the cache to remove old entries.
-    _cleanupChangeCache();
+    // 1. Sweep the cache of old entries, at most once per window: a sweep
+    // per batch made a burst of single changes quadratic.
+    final expiry = DateTime.now().subtract(config.changeCacheDuration);
+    if (_lastExpirySweep.isBefore(expiry)) _cleanupChangeCache();
 
     // 2. Filter out changes that have been recently processed or that are
     // the adapter's echo of a write THIS manager just performed. The key is
@@ -603,7 +606,7 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     // entity id — keying by id alone silently dropped legitimate remote
     // updates arriving within the cache window of an unrelated local write.
     final newChanges = changes.whereNot((c) {
-      final isRecent = _recentChangeCache.containsKey(_fingerprintOf(c));
+      final isRecent = _recentChangeCache[_fingerprintOf(c)]?.isBefore(expiry) == false;
       if (isRecent) {
         _logger.debug(
           'Ignoring duplicate external change for entity ${c.entityId}',
@@ -628,13 +631,28 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     for (final change in newChanges) {
       _recordLocalEcho(change.entityId, change.data, deleted: change.type == DatumOperationType.delete);
     }
-    final screened = source == DataSource.remote ? await _screenLiveChanges(newChanges) : (save: newChanges, taken: <DatumChangeDetail<T>>[]);
-    // Rows the conflict resolver already wrote here count as received too.
-    applied.addAll(screened.taken);
     final received = <String, int>{};
     final budget = EventLoopBudget();
-    for (final change in screened.save) {
+    for (final change in newChanges) {
+      // Before the change is screened: it is decided on the rows as they
+      // are when it is saved.
       await budget.pause();
+      await _screenAndSave([change], source, applied, received);
+    }
+    // A change from the local store's own stream was not received from
+    // anywhere: it is already stored, and was only queued for upload.
+    if (source != DataSource.remote) return;
+    _reportLiveChanges(applied, watch.elapsed);
+    await _countLiveBytes(received);
+  }
+
+  /// Screens [changes] and saves the ones that pass, adding the saved ones
+  /// to [applied] and their bytes per user to [received].
+  Future<void> _screenAndSave(List<DatumChangeDetail<T>> changes, DataSource source, List<DatumChangeDetail<T>> applied, Map<String, int> received) async {
+    final screened = source == DataSource.remote ? await _screenLiveChanges(changes) : (save: changes, taken: <DatumChangeDetail<T>>[]);
+    // Rows the conflict resolver already wrote here count as received too.
+    applied.addAll(screened.taken);
+    for (final change in screened.save) {
       try {
         final bytes = await _applyExternalChange(change, source);
         if (bytes == null) continue;
@@ -649,11 +667,6 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
         _recentChangeCache.remove(_fingerprintOf(change));
       }
     }
-    // A change from the local store's own stream was not received from
-    // anywhere: it is already stored, and was only queued for upload.
-    if (source != DataSource.remote) return;
-    _reportLiveChanges(applied, watch.elapsed);
-    await _countLiveBytes(received);
   }
 
   /// Adds bytes received over the live feed to the running totals.
@@ -1014,7 +1027,7 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
   }) async {
     _ensureInitialized();
     // One local transaction: a store that has them saves every row or none.
-    final savedItems = await localAdapter.transaction(() async => [
+    final savedItems = await transaction(() async => [
           for (final item in items) await push(item: item, userId: userId, source: source, forceRemoteSync: forceRemoteSync),
         ]);
     if (andSync) {
@@ -1768,9 +1781,15 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
   ///
   /// This is crucial for multi-step processes where all steps must succeed or
   /// fail together. This mainly delegates to the local adapter.
-  Future<R> transaction<R>(Future<R> Function() action) {
+  Future<R> transaction<R>(Future<R> Function() action) async {
     _ensureInitialized();
-    return localAdapter.transaction(action);
+    try {
+      return await localAdapter.transaction(action);
+    } catch (_) {
+      // Rows the content hash has taken in may have been rolled back.
+      _metadataHashCache.invalidateAll();
+      rethrow;
+    }
   }
 
   /// Returns a visualization of the delete plan for the given entity.
@@ -2005,7 +2024,10 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
         await _guardUserSwitch(userId);
 
         try {
+          final budget = EventLoopBudget();
           final pendingCount = await getPendingCount(userId);
+          // A long queue is a long read, and the engine reads it again next.
+          await budget.pause();
           final typedOptions = _resolveTypedSyncOptions(options, pendingCount, userId);
 
           // If no scope is provided but options contain a query, create a scope from the query
@@ -2876,8 +2898,7 @@ extension DatumManagerAutoSyncInfo<T extends DatumEntityInterface> on DatumManag
     bool forceRemoteSync = false,
     DeleteBehavior? behavior,
   }) async {
-    _ensureInitialized();
-    return localAdapter.transaction(() async => [
+    return transaction(() async => [
           for (final id in ids)
             if (await delete(id: id, userId: userId, source: source, forceRemoteSync: forceRemoteSync, behavior: behavior)) id,
         ]);

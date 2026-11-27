@@ -70,11 +70,14 @@ Design notes for the sync rules: `doc/SYNC_ENGINE_AUDIT.md`.
 - `stopAutoSync()` during a sync, `dispose()` during a sync, and the echo cache growing without bound.
 - `Datum.instance.pushAndSync` and friends with `T` inferred as the base interface.
 - Initialization log: the initial user printed as a closure, totals of the first entity type only, wrong tree marks.
+- A resolver's local winner was uploaded at the version of the remote row it replaced, so another device's queued edit went up over it with no conflict; it is now saved and uploaded one version above that row.
 
 ## Performance
 
 - A pull reads the pending queue once, not once per batch of rows; the in-memory store queues and dequeues in constant time.
 - Watch streams coalesce bursts; no isolate per write; one pending-queue load per sync; bulk writes for pulled batches; rehash on a background isolate; one cycle per manager in `Datum.synchronize`.
+- The content hash is kept up to date by each write instead of re-read and rehashed on every sync: a sync after one write to a 5,000-row store takes 0.04 ms, was 36 ms (AOT).
+- The pull, upload and live-change loops let the event loop run after 4 ms of work; a burst of single change events no longer sweeps the echo cache once per event (a 2,000-row pull takes 35 ms, was 45).
 - Numbers: `benchmark/README.md`.
 
 # 1.1.0

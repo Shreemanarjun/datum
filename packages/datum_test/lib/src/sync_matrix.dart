@@ -11,6 +11,7 @@ import 'sync_stack_conformance.dart';
 /// Runs [runSyncStackConformanceTests] for one local adapter against every
 /// bundled remote: [InMemoryRemoteAdapter], [GuardedInMemoryRemoteAdapter],
 /// [HttpRemoteAdapter] over [LocalSyncServer] and [CursorHttpRemoteAdapter].
+/// [uploadStall]: see [runResourceConformanceTests].
 ///
 /// ```dart
 /// runSyncConformanceMatrix(
@@ -24,6 +25,7 @@ void runSyncConformanceMatrix({
   required Future<LocalAdapter<ConformanceEntity>> Function() createLocal,
   ReopenLocal? reopenLocal,
   Future<void> Function(LocalAdapter<ConformanceEntity> adapter)? destroyLocal,
+  Duration? uploadStall,
 }) {
   final backend = InMemoryRemoteBackend();
   runSyncStackConformanceTests(
@@ -106,5 +108,5 @@ void runSyncConformanceMatrix({
     );
   });
 
-  runResourceConformanceTests(name: name, createLocal: createLocal);
+  runResourceConformanceTests(name: name, createLocal: createLocal, uploadStall: uploadStall);
 }
