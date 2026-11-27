@@ -33,6 +33,30 @@ void main() {
 
   tearDown(() => db.dispose());
 
+  test('saveMany and deleteMany save every row or none, queue included', () async {
+    final manager = DatumManager<ConformanceEntity>(
+      localAdapter: adapter,
+      remoteAdapter: InMemoryRemoteAdapter<ConformanceEntity>(backend: InMemoryRemoteBackend(), fromMap: ConformanceEntity.fromMap),
+      connectivity: TestConnectivityChecker(),
+      datumConfig: const DatumConfig<ConformanceEntity>(enableLogging: false),
+      middlewares: [_RejectsNamed('bad')],
+    );
+    await manager.initialize();
+    addTearDown(manager.dispose);
+
+    await expectLater(manager.saveMany(items: [entity('a'), entity('b'), entity('bad'), entity('c')]), throwsStateError);
+    expect(await adapter.readAll(), isEmpty, reason: 'the rows before the bad one are rolled back');
+    expect(await manager.getPendingCount('u1'), 0, reason: 'and so are their queued uploads');
+
+    // Without the bad row: all saved, each for its own user.
+    final saved = await manager.saveMany(items: [entity('a'), entity('b'), entity('c', user: 'u2')]);
+    expect(saved.map((e) => (e.id, e.userId)), [('a', 'u1'), ('b', 'u1'), ('c', 'u2')]);
+    expect((await manager.getPendingCount('u1'), await manager.getPendingCount('u2')), (2, 1));
+
+    expect(await manager.deleteMany(['a', 'missing', 'b'], userId: 'u1'), ['a', 'b']);
+    expect((await adapter.readAll(userId: 'u1')).where((e) => !e.isDeleted), isEmpty);
+  });
+
   test('createAll/updateAll write atomically, notify per row, and join an outer transaction', () async {
     final changes = <DatumChangeDetail<ConformanceEntity>>[];
     final sub = adapter.changeStream()!.listen(changes.add);
@@ -113,4 +137,13 @@ void main() {
     expect((await adapter.getPendingOperations('u1')).map((o) => o.id), ['b', 'c', 'd']);
     expect((await adapter.getPendingOperations('u2')).map((o) => o.id), ['z']);
   });
+}
+
+class _RejectsNamed extends DatumMiddleware<ConformanceEntity> {
+  _RejectsNamed(this.name);
+
+  final String name;
+
+  @override
+  ConformanceEntity transformBeforeSave(ConformanceEntity item) => item.name == name ? throw StateError('rejected') : item;
 }

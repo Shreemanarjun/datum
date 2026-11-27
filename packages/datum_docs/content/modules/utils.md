@@ -165,7 +165,8 @@ Utility for offloading work to a background isolate on native platforms (no-op f
 
 **Key Members:**
 - `IsolateHelper()`: `const` constructor
-- `computeJsonEncode(Object? object)`: Encodes JSON in a background isolate, returning the encoded string
+- `computeJsonEncode(Object? object)`: Encodes JSON on the calling isolate (an isolate per call would cost more than encoding one entity)
+- `run(computation)`: Runs `computation` on a short-lived background isolate (inline on web)
 - `spawn(entryPoint, message)`: Spawns a long-lived isolate for two-way communication
 - `initialize()` / `dispose()`: Set up and clean up platform-specific resources
 
@@ -174,7 +175,7 @@ Utility for offloading work to a background isolate on native platforms (no-op f
 const isolateHelper = IsolateHelper();
 await isolateHelper.initialize();
 
-// Encode a large payload without blocking the UI
+// Encoded on the calling isolate
 final encoded = await isolateHelper.computeJsonEncode(task.toDatumMap());
 print('Encoded ${encoded.length} characters');
 
@@ -182,5 +183,5 @@ isolateHelper.dispose();
 ```
 
 <Info>
-For whole-cycle offloading, set `useIsolateSync: true` in `DatumConfig` — the engine then runs the entire synchronization process in a background isolate (your adapters must be sendable to, or able to re-connect from, another isolate).
+The engine already hashes large stores on a background isolate, and network calls are asynchronous.
 </Info>

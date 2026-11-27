@@ -260,19 +260,14 @@ await manager.synchronize(
 
 **Symptoms:** App becomes unresponsive during synchronization
 
-**Background Processing Solutions:**
-```dart
-// Offload the whole sync cycle to a background isolate.
-// (Adapters must be sendable / able to re-establish connections.)
-final isolateConfig = DatumConfig<Task>(
-  useIsolateSync: true,
-);
+**What runs where:**
 
-// Or run just the queue processing through an isolate strategy
+Operations are processed on the calling isolate. Network and storage calls are asynchronous, and the engine hashes stores of 500 rows or more on a background isolate.
+
+```dart
+// Upload several operations at once, so the sync ends sooner
 final strategyConfig = DatumConfig<Task>(
-  syncExecutionStrategy: const IsolateStrategy(
-    ParallelStrategy(batchSize: 10),
-  ),
+  syncExecutionStrategy: const ParallelStrategy(batchSize: 10),
 );
 ```
 

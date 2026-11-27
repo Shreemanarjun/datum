@@ -14,6 +14,9 @@ Design notes for the sync rules: `doc/SYNC_ENGINE_AUDIT.md`.
 - `LocalAdapter` gains `getMigrationHistory()` and `recordMigration()`.
 - `DatumSyncEngine(statusSignal:, metadataSignal:)` replace the two subjects; `DatumSyncStatusSnapshot` no longer extends `Equatable`.
 - rxdart is no longer a dependency.
+- `updateAndSync` is removed (it was `pushAndSync`); `datum.dart` no longer exports the facade's internal file.
+- `DatumConfig.useIsolateSync` is removed: it copied the live adapters into the worker isolate and could not work with real stores.
+- `IsolateStrategy` is removed: it could not be sent to an isolate with a real engine. `DatumLogger.getWorkerLogger` and the `logger` argument of `DatumSyncExecutionStrategy.execute` go with it.
 
 ## Behavior changes
 
@@ -25,6 +28,7 @@ Design notes for the sync rules: `doc/SYNC_ENGINE_AUDIT.md`.
 - An expired session pauses sync and resumes on `DatumConfig.authState` (`AuthErrorPolicy.park` keeps the old behaviour).
 - A store newer than `DatumConfig.schemaVersion` is refused when the app versions its schema.
 - A status written again with equal content notifies nobody.
+- `saveMany` and `deleteMany` run in one local transaction: a store that has transactions saves every row or none. `saveMany(userId:)` is optional, like `push`.
 
 ## Added
 
@@ -46,6 +50,7 @@ Design notes for the sync rules: `doc/SYNC_ENGINE_AUDIT.md`.
 - Local and remote maps may use different key names.
 - `PendingQueueMigrationCapable`: a migration rewrites the queued operations with the rows, so edits made before a schema upgrade upload in the new shape (`InMemoryLocalAdapter` has it).
 - `DeltaSyncCapable.remoteNow()`: when the remote reports its clock, the delta watermark no longer depends on the device clock.
+- `SyncStateInKeyValueStore`: a mixin that keeps a `LocalAdapter`'s pending queue, sync metadata, last sync result, schema version and migration history in a key-value store, from four members.
 
 ## Fixed
 

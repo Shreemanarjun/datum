@@ -7,6 +7,7 @@ import 'package:test/test.dart';
 import 'package:vm_service/vm_service.dart' show VmService;
 import 'package:vm_service/vm_service_io.dart';
 
+import 'bench.dart';
 import 'conformance_entity.dart';
 import 'http_remote_adapter.dart';
 import 'local_sync_server.dart';
@@ -238,16 +239,8 @@ void _networkAndLoopTests(LocalSyncServer server, Future<LocalAdapter<Conformanc
     final manager = await _boot(await createLocal(), server);
     addTearDown(manager.dispose);
 
-    final watch = Stopwatch()..start();
-    var last = Duration.zero;
-    var maxGap = Duration.zero;
-    final ticker = Timer.periodic(const Duration(milliseconds: 1), (_) {
-      final gap = watch.elapsed - last;
-      if (gap > maxGap) maxGap = gap;
-      last = watch.elapsed;
-    });
-    expect((await manager.synchronize(_u1)).failedCount, 0);
-    ticker.cancel();
+    final (result, maxGap) = await withLongestStall(() => manager.synchronize(_u1));
+    expect(result.failedCount, 0);
 
     expect(await manager.readAll(userId: _u1), hasLength(2000));
     // ponytail: generous bound for noisy CI; catches multi-second blocking

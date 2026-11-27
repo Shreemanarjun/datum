@@ -137,10 +137,6 @@ void main() {
     expect(copied.autoMigrate, isTrue);
     expect(copied.autoMigrateDropColumns, isTrue);
 
-    final retyped = config.sanitizedForIsolate<SchemaTask>();
-    expect(retyped.schema, same(schema));
-    expect(retyped.autoMigrate, isTrue);
-
     expect(config, isNot(DatumConfig<SchemaTask>(schema: schema, autoMigrate: false)));
   });
 }

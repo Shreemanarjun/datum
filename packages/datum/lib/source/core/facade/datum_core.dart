@@ -1085,18 +1085,6 @@ class Datum {
     );
   }
 
-  Future<(T, DatumSyncResult<T>)> updateAndSync<T extends DatumEntityInterface>({
-    required T item,
-    required String userId,
-    DatumSyncOptions<T>? syncOptions,
-  }) {
-    return _managerFor<T>(item).updateAndSync(
-      item: item,
-      userId: userId,
-      syncOptions: syncOptions,
-    );
-  }
-
   /// Deletes an entity and immediately triggers synchronization.
   ///
   /// The [behavior] parameter allows overriding the global [DatumConfig.deleteBehavior]

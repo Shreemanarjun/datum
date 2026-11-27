@@ -337,6 +337,10 @@ class CursorHttpRemoteAdapter<T extends DatumEntityInterface>
     with CursorSyncCapable<T> {
   CursorHttpRemoteAdapter({required super.baseUri, required super.fromMap, super.liveChanges, super.liveChangesUserId});
 
+  // A cursor feed keeps no watermark, so nothing needs the server's clock.
+  @override
+  Future<DateTime?> remoteNow() async => null;
+
   @override
   Future<CursorPage<T>> readChanges(
     String? cursor, {

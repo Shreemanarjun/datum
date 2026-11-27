@@ -1,10 +1,9 @@
 import 'dart:async';
-import 'package:datum/datum.dart' hide IsolateStrategy;
+import 'package:datum/datum.dart';
 
 import 'package:example/const/secrets.dart';
 import 'package:example/custom_connectivity_checker.dart';
 import 'package:example/persistence/hive_datum_persistence.dart';
-import 'package:example/sync/isolate_stratergy.dart';
 import 'package:datum_hive/datum_hive.dart';
 import 'package:example/bootstrap.dart' as bootstrap;
 import 'package:example/features/tasks/data/entities/task.dart';
@@ -26,7 +25,6 @@ import 'package:flutter/widgets.dart';
 import 'dart:convert';
 import 'dart:typed_data';
 
-/// Top-level functions to avoid closure capture issues with Isolate
 Future<String?> _initialUserId() async {
   try {
     final currentUser = Supabase.instance.client.auth.currentUser;
@@ -79,7 +77,7 @@ Future<void> initializeApp() async {
   final config = DatumConfig(
     enableLogging: true,
     autoStartSync: true, // Enable auto-start sync with reactive user ID
-    initialUserId: _initialUserId, // Use top-level function
+    initialUserId: _initialUserId,
     changeCacheDuration: Duration(seconds: 1),
     remoteEventDebounceTime: Duration(milliseconds: 100),
     // Upload shortly after local writes (e.g. a burst of paint strokes) so
@@ -89,13 +87,11 @@ Future<void> initializeApp() async {
       minutes: 10,
     ),
     syncRequestStrategy: SequentialRequestStrategy(),
-    syncExecutionStrategy:
-        const IsolateStrategy(DatumSyncExecutionStrategy.sequential()),
     schemaVersion: 0,
     migrations: [],
     enablePerformanceLogging: false,
     logLevel: LogLevel.trace,
-    onMigrationError: _onMigrationError, // Use top-level function
+    onMigrationError: _onMigrationError,
     // An expired session pauses sync (writes stay queued); signing back in
     // resumes it.
     authState: Supabase.instance.client.auth.onAuthStateChange
@@ -112,7 +108,7 @@ Future<void> initializeApp() async {
     config: config,
     persistence: HiveDatumPersistence(),
     connectivityChecker: CustomConnectivityChecker(),
-    logger: bootstrap.isolateLogger,
+    logger: bootstrap.datumLogger,
     observers: [
       MyDatumObserver(),
     ],

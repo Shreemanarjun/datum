@@ -509,7 +509,7 @@ void main() {
         expect(syncResult.syncedCount, 1);
       });
 
-      test('Datum.updateAndSync() delegates and performs both actions', () async {
+      test('Datum.pushAndSync() of an existing row patches it and syncs', () async {
         // Arrange
         await initializeDatum();
         final initialEntity = TestEntity.create('e1', 'u1', 'Item 1');
@@ -552,7 +552,7 @@ void main() {
         ).thenAnswer((_) async => updatedEntity);
 
         // Act
-        final (savedItem, syncResult) = await Datum.instance.updateAndSync<TestEntity>(item: updatedEntity, userId: 'u1');
+        final (savedItem, syncResult) = await Datum.instance.pushAndSync<TestEntity>(item: updatedEntity, userId: 'u1');
 
         // Assert
         // 1. Update was called (via patch)

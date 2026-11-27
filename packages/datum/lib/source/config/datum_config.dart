@@ -244,19 +244,8 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
   /// The maximum size of the entity existence cache.
   final int maxEntityExistenceCacheSize;
 
-  /// Whether to offload the entire synchronization process to a background isolate.
-  ///
-  /// Requires that [LocalAdapter] and [RemoteAdapter] be sendable to an isolate.
-  /// This usually means they cannot hold open database connections or other
-  /// non-sendable resources directly, or they must be able to re-establish
-  /// connections in the new isolate.
-  final bool useIsolateSync;
-
   /// The declared runtime schema for this entity — powers typed reads and,
   /// with [autoMigrate], schema reconciliation at initialize.
-  ///
-  /// With [useIsolateSync], the schema's getters/codecs must be
-  /// isolate-sendable (top-level or static closures).
   final DatumSchema<T>? schema;
 
   /// Whether to reconcile the store's shape with [schema] during
@@ -276,7 +265,6 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
   /// Signed-in state from your auth provider (`true` = valid session). After
   /// an [AuthErrorPolicy.pauseSync] pause, the next `true` resumes sync and
   /// re-syncs the affected users. Without it, call `resumeSync()` yourself.
-  /// Never sent to a sync isolate.
   final Stream<bool>? authState;
 
   /// When set, a local write schedules a debounced sync for its user after
@@ -327,7 +315,6 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
     this.maxQueryCacheSize = 100,
     this.maxRelationshipQueryCacheSize = 200,
     this.maxEntityExistenceCacheSize = 500,
-    this.useIsolateSync = false,
     this.schema,
     this.autoMigrate = false,
     this.autoMigrateDropColumns = false,
@@ -382,7 +369,6 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
     int? maxQueryCacheSize,
     int? maxRelationshipQueryCacheSize,
     int? maxEntityExistenceCacheSize,
-    bool? useIsolateSync,
     DatumSchema<E>? schema,
     bool? autoMigrate,
     bool? autoMigrateDropColumns,
@@ -435,74 +421,12 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
       maxQueryCacheSize: maxQueryCacheSize ?? this.maxQueryCacheSize,
       maxRelationshipQueryCacheSize: maxRelationshipQueryCacheSize ?? this.maxRelationshipQueryCacheSize,
       maxEntityExistenceCacheSize: maxEntityExistenceCacheSize ?? this.maxEntityExistenceCacheSize,
-      useIsolateSync: useIsolateSync ?? this.useIsolateSync,
       schema: schema ?? (this.schema is DatumSchema<E> ? this.schema as DatumSchema<E> : null),
       autoMigrate: autoMigrate ?? this.autoMigrate,
       autoMigrateDropColumns: autoMigrateDropColumns ?? this.autoMigrateDropColumns,
       authErrorPolicy: authErrorPolicy ?? this.authErrorPolicy,
       authState: authState ?? this.authState,
       syncAfterWriteDelay: syncAfterWriteDelay ?? this.syncAfterWriteDelay,
-    );
-  }
-
-  /// Returns a copy of this config with the callback fields that commonly
-  /// capture unsendable state (`initialUserId`, `onMigrationError`,
-  /// `syncDirectionResolver`) **removed**, re-typed for entity type [E].
-  ///
-  /// Used by the `useIsolateSync` path before sending the config to a
-  /// background isolate. This exists because `copyWith(x: null)` keeps the
-  /// existing value (null means "unchanged"), so the previous sanitization via
-  /// `copyWith` silently left the callbacks in place and `Isolate.run` failed
-  /// whenever they captured unsendable objects.
-  DatumConfig<E> sanitizedForIsolate<E extends DatumEntityInterface>() {
-    return DatumConfig<E>(
-      autoSyncInterval: autoSyncInterval,
-      autoStartSync: autoStartSync,
-      syncTimeout: syncTimeout,
-      defaultConflictResolver: _adaptResolver<E>(),
-      defaultUserSwitchStrategy: defaultUserSwitchStrategy,
-      // Callbacks are cleared: they are not needed inside the sync isolate and
-      // frequently capture unsendable state (auth clients, BuildContexts, …).
-      initialUserId: null,
-      onMigrationError: null,
-      syncDirectionResolver: null,
-      enableLogging: enableLogging,
-      signalsDevTools: signalsDevTools,
-      defaultSyncDirection: defaultSyncDirection,
-      schemaVersion: schemaVersion,
-      migrations: migrations,
-      syncExecutionStrategy: syncExecutionStrategy,
-      syncRequestStrategy: syncRequestStrategy,
-      errorRecoveryStrategy: errorRecoveryStrategy,
-      remoteEventDebounceTime: remoteEventDebounceTime,
-      changeCacheDuration: changeCacheDuration,
-      defaultSyncOptions: defaultSyncOptions is DatumSyncOptions<E> ? defaultSyncOptions as DatumSyncOptions<E> : null,
-      maxChangeCacheSize: maxChangeCacheSize,
-      changeCacheCleanupInterval: changeCacheCleanupInterval,
-      remoteSyncBatchSize: remoteSyncBatchSize,
-      remoteStreamBatchSize: remoteStreamBatchSize,
-      progressEventFrequency: progressEventFrequency,
-      logLevel: logLevel,
-      enablePerformanceLogging: enablePerformanceLogging,
-      performanceLogThreshold: performanceLogThreshold,
-      logSamplers: logSamplers,
-      coldStartConfig: coldStartConfig,
-      deleteBehavior: deleteBehavior,
-      excludedSyncUserIds: excludedSyncUserIds,
-      detectRemoteDeletions: detectRemoteDeletions,
-      enableQueryCache: enableQueryCache,
-      enableMetadataHashCache: enableMetadataHashCache,
-      enableDeltaSync: enableDeltaSync,
-      deltaSyncOverlap: deltaSyncOverlap,
-      maxQueryCacheSize: maxQueryCacheSize,
-      maxRelationshipQueryCacheSize: maxRelationshipQueryCacheSize,
-      maxEntityExistenceCacheSize: maxEntityExistenceCacheSize,
-      useIsolateSync: useIsolateSync,
-      schema: schema is DatumSchema<E> ? schema as DatumSchema<E> : null,
-      autoMigrate: autoMigrate,
-      autoMigrateDropColumns: autoMigrateDropColumns,
-      authErrorPolicy: authErrorPolicy,
-      syncAfterWriteDelay: syncAfterWriteDelay,
     );
   }
 
@@ -569,7 +493,6 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
       maxQueryCacheSize,
       maxRelationshipQueryCacheSize,
       maxEntityExistenceCacheSize,
-      useIsolateSync,
       schema,
       autoMigrate,
       autoMigrateDropColumns,

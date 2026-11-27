@@ -8,7 +8,7 @@
 - `runKeyNamingConformanceTests` + `SnakeKeyedEntity`: snake_case keys, timestamp precision, soft deletes, device-only fields (a fixed schema needs a `note` column).
 - `runResourceConformanceTests`; migration conformance checks the migration history.
 - `GuardedInMemoryRemoteAdapter`.
-- `syncWithWritesDuring` / `expectIsolateSyncRefused` / `isolateSyncManager` / `AlwaysOnline`: `useIsolateSync` over real HTTP, with writes from the calling isolate during the cycle.
+- `withLongestStall`: the longest time the event loop went without running a 1 ms timer.
 - `HttpRemoteAdapter(liveChanges: true)`: a change feed over server-sent events, with reconnect. It sends `Idempotency-Key` and reports HTTP status codes.
 - `LocalSyncServer`: change feed with faults (`severFeeds()`, `dropNextFeedEvents`, `duplicateNextFeedEvents`, `swapNextFeedEvents`, `feedLatency`), `loseNextWriteAnswers`, `replayedWrites`, `failRetryAfterSeconds`; `modifiedSince` filters by its own received-at time.
 - `bench()` / `runBenchSuite()` / `BenchStats`; `s.device(deltaSyncOverlap:)`.

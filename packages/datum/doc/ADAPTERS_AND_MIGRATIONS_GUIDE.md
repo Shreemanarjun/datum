@@ -328,3 +328,28 @@ runLocalAdapterConformanceTests(
 It also ships `LocalSyncServer` (a real HTTP sync server with fault
 injection) and `HttpRemoteAdapter` (a reference REST adapter) for
 integration-testing sync flows without a backend.
+
+## 7. Queue and sync state in a key-value store (`SyncStateInKeyValueStore`)
+
+The mixin implements the pending queue, sync metadata, last sync result,
+schema version and migration history of a `LocalAdapter` on four members;
+the adapter's own `clearUserData` and `clear` call its two helpers. The rows stay yours.
+
+```dart
+class MyAdapter<T extends DatumEntityInterface> extends LocalAdapter<T> with SyncStateInKeyValueStore<T> {
+  MyAdapter(this.fromMap);
+  final _store = <String, Map<String, dynamic>>{}; // Yours; JSON-compatible values, keys of this adapter only.
+  @override
+  final T Function(Map<String, dynamic> map) fromMap;
+  @override
+  Future<Map<String, dynamic>?> readSyncState(String key) async => _store[key];
+  @override
+  Future<void> writeSyncState(String key, Map<String, dynamic>? value) async => value == null ? _store.remove(key) : _store[key] = value;
+  @override // In the order the keys were first written.
+  Future<List<String>> syncStateKeys(String prefix) async => [..._store.keys.where((key) => key.startsWith(prefix))];
+  @override
+  Future<void> clearUserData(String userId) async { /* delete the user's rows, */ await clearUserSyncState(userId); }
+  @override
+  Future<void> clear() async { /* delete every row, */ await clearSyncState(); }
+}
+```

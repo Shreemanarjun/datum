@@ -40,40 +40,6 @@ MockConnectivityChecker _connected() {
 }
 
 void main() {
-  group('DatumConfig.sanitizedForIsolate (isolate-sync sanitization bug)', () {
-    test('actually clears unsendable callbacks (copyWith could not)', () {
-      final config = DatumConfig<DatumEntityInterface>(
-        initialUserId: () async => 'u1',
-        onMigrationError: (e, s) async {},
-        syncDirectionResolver: (pending, dir) => dir,
-        defaultConflictResolver: LastWriteWinsResolver<DatumEntityInterface>(),
-        schemaVersion: 3,
-        remoteSyncBatchSize: 42,
-      );
-
-      // The old code used copyWith(x: null), which keeps the old value — prove
-      // that copyWith alone cannot clear the callbacks…
-      final viaCopyWith = config.copyWith<TestEntity>(
-        onMigrationError: null,
-        syncDirectionResolver: null,
-      );
-      expect(viaCopyWith.onMigrationError, isNotNull, reason: 'copyWith(null) keeps the value');
-      expect(viaCopyWith.syncDirectionResolver, isNotNull);
-
-      // …and that the dedicated sanitizer does clear them.
-      final sanitized = config.sanitizedForIsolate<TestEntity>();
-      expect(sanitized.initialUserId, isNull);
-      expect(sanitized.onMigrationError, isNull);
-      expect(sanitized.syncDirectionResolver, isNull);
-
-      // Non-callback settings survive, and the resolver crosses the generic
-      // boundary instead of being dropped.
-      expect(sanitized.schemaVersion, 3);
-      expect(sanitized.remoteSyncBatchSize, 42);
-      expect(sanitized.defaultConflictResolver, isA<DatumConflictResolver<TestEntity>>());
-    });
-  });
-
   group('SequentialRequestStrategy shared-queue dispose (hang bug)', () {
     test('const instances are canonicalized to one shared instance', () {
       const a = SequentialRequestStrategy();

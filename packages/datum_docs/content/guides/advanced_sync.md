@@ -57,22 +57,10 @@ final sequentialConfig = DatumConfig(
 final parallelConfig = DatumConfig(
   syncExecutionStrategy: ParallelStrategy(batchSize: 10),
 );
-
-// Background isolate processing - run sync in separate thread to avoid UI blocking
-final isolateConfig = DatumConfig(
-  syncExecutionStrategy: IsolateStrategy(SequentialStrategy()),
-);
-
-// Parallel processing in background isolate
-final parallelIsolateConfig = DatumConfig(
-  syncExecutionStrategy: IsolateStrategy(
-    ParallelStrategy(batchSize: 5, failFast: true),
-  ),
-);
 ```
 
 <Info>
-**Performance Tip**: Use `IsolateStrategy` for heavy sync operations to prevent UI freezing. Combine with `ParallelStrategy` for maximum throughput on multi-core devices.
+Both strategies process operations on the calling isolate. Network and storage calls are asynchronous, and the engine hashes stores of 500 rows or more on a background isolate. `ParallelStrategy` uploads several operations at once.
 </Info>
 
 ### Request Strategies

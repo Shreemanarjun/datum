@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:math' show max;
-import 'dart:isolate';
 
 import 'package:collection/collection.dart';
 import 'package:datum/source/adapter/adapter_capabilities.dart';
@@ -995,31 +994,9 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     return (savedItem, syncResult);
   }
 
-  /// Updates an entity locally and immediately triggers a synchronization.
-  ///
-  /// This is an alias for [pushAndSync] and is provided for semantic clarity.
-  /// It's useful for operations that require immediate confirmation from the
-  /// remote server.
-  ///
-  /// Returns a tuple containing the locally saved entity and the sync result.
-  Future<(T, DatumSyncResult<T>)> updateAndSync({
-    required T item,
-    required String userId,
-    DataSource source = DataSource.local,
-    bool forceRemoteSync = false,
-    DatumSyncOptions<T>? syncOptions,
-    DatumSyncScope? scope,
-  }) async {
-    _ensureInitialized();
-    // `push` handles both create and update, so this is equivalent to pushAndSync.
-    final savedItem = await push(item: item, userId: userId, source: source, forceRemoteSync: forceRemoteSync);
-    final syncResult = await synchronize(userId, options: syncOptions, scope: scope);
-    return (savedItem, syncResult);
-  }
-
   Future<List<T>> saveMany({
     required List<T> items,
-    required String userId,
+    String? userId,
     bool andSync = false,
     DataSource source = DataSource.local,
     bool forceRemoteSync = false,
@@ -1027,13 +1004,14 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     DatumSyncScope? scope,
   }) async {
     _ensureInitialized();
-    final savedItems = <T>[];
-    for (final item in items) {
-      final savedItem = await push(item: item, userId: userId, source: source, forceRemoteSync: forceRemoteSync);
-      savedItems.add(savedItem);
-    }
+    // One local transaction: a store that has them saves every row or none.
+    final savedItems = await localAdapter.transaction(() async => [
+          for (final item in items) await push(item: item, userId: userId, source: source, forceRemoteSync: forceRemoteSync),
+        ]);
     if (andSync) {
-      await synchronize(userId, options: syncOptions, scope: scope);
+      for (final user in {for (final item in items) userId ?? item.userId}) {
+        await synchronize(user, options: syncOptions, scope: scope);
+      }
     }
     return savedItems;
   }
@@ -2201,7 +2179,7 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
             return DatumSyncResult.skipped(userId, 0);
           }
 
-          final (result, events) = config.useIsolateSync ? await _runSyncInIsolate(userId, typedOptions, effectiveScope) : await _runSyncWithTimeout(userId, typedOptions, effectiveScope);
+          final (result, events) = await _runSyncWithTimeout(userId, typedOptions, effectiveScope);
 
           _processSyncEvents(events);
           if (!result.wasSkipped) {
@@ -2288,28 +2266,6 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     if (resolvedDirection == null || resolvedDirection == currentDirection) return typedOptions;
     _logger.debug('Custom sync direction resolver changed direction from $currentDirection to $resolvedDirection for user $userId');
     return typedOptions?.copyWith(direction: resolvedDirection) ?? DatumSyncOptions<T>(direction: resolvedDirection);
-  }
-
-  /// Runs the entire sync on a background isolate. Dependencies are passed
-  /// as values to [_spawnSyncIsolate] so the closure never captures `this`.
-  Future<(DatumSyncResult<T>, List<DatumSyncEvent<T>>)> _runSyncInIsolate(String userId, DatumSyncOptions<T>? options, DatumSyncScope? scope) {
-    return _spawnSyncIsolate<T>(
-      userId,
-      localAdapter,
-      remoteAdapter,
-      _conflictResolver,
-      _queueManager,
-      _conflictDetector,
-      _logger.getWorkerLogger(),
-      // copyWith cannot clear a field, so unsendable callbacks are removed
-      // by the dedicated sanitizer.
-      config.sanitizedForIsolate<T>(),
-      _connectivity,
-      _isolateHelper,
-      deviceId,
-      options,
-      scope,
-    );
   }
 
   /// Runs the in-process sync engine under the sync timeout
@@ -2798,7 +2754,7 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
 
   /// Interrupts the running sync cycle, if any: it stops before its next
   /// operation and reports a cancelled result. Unsent operations stay queued
-  /// and later syncs run normally. No effect on a background-isolate cycle.
+  /// and later syncs run normally.
   void cancelSync() {
     if (currentStatus.status != DatumSyncStatus.syncing || _status.disposed) return;
     _logger.info('Cancelling the running sync for manager $T.');
@@ -2891,7 +2847,8 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
   /// While paused, any calls to `synchronize()` will be skipped immediately.
   /// This also stops any running auto-sync timers for this manager.
   void pauseSync() {
-    _prePauseStatus = currentStatus.status;
+    final status = currentStatus;
+    _prePauseStatus = status.status;
     // Remember which users had active auto-sync timers, then cancel the timers
     // WITHOUT going through stopAutoSync() (which would clear the very list we
     // just populated once _isSyncPaused is set). This makes pause/resume robust
@@ -2903,7 +2860,7 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     _cancelAllAutoSyncTimers();
     _isSyncPaused = true;
     if (!_status.disposed) {
-      _status.set(currentStatus.copyWith(status: DatumSyncStatus.paused));
+      _status.set(status.copyWith(status: DatumSyncStatus.paused));
     }
     _logger.info('Sync paused for manager $T.');
   }
@@ -3079,106 +3036,9 @@ extension DatumManagerAutoSyncInfo<T extends DatumEntityInterface> on DatumManag
     DeleteBehavior? behavior,
   }) async {
     _ensureInitialized();
-    final deleted = <String>[];
-    for (final id in ids) {
-      final ok = await delete(
-        id: id,
-        userId: userId,
-        source: source,
-        forceRemoteSync: forceRemoteSync,
-        behavior: behavior,
-      );
-      if (ok) deleted.add(id);
-    }
-    return deleted;
-  }
-}
-
-/// Spawns [_runSyncInIsolate] via [Isolate.run].
-///
-/// Deliberately top-level: the closure below references this FUNCTION's type
-/// parameter, so it captures only the explicit arguments. Built inside
-/// [DatumManager] it would reference the class type parameter instead, and
-/// Dart closures capture `this` to access instance type arguments — making
-/// the manager part of the isolate send, which always fails.
-Future<(DatumSyncResult<T>, List<DatumSyncEvent<T>>)> _spawnSyncIsolate<T extends DatumEntityInterface>(
-  String userId,
-  LocalAdapter<T> localAdapter,
-  RemoteAdapter<T> remoteAdapter,
-  DatumConflictResolver<T> conflictResolver,
-  QueueManager<T> queueManager,
-  DatumConflictDetector<T> conflictDetector,
-  DatumLogger logger,
-  DatumConfig<T> config,
-  DatumConnectivityChecker connectivityChecker,
-  IsolateHelper isolateHelper,
-  String? deviceId,
-  DatumSyncOptions<T>? options,
-  DatumSyncScope? scope,
-) {
-  return Isolate.run(() => _runSyncInIsolate<T>(
-        userId,
-        localAdapter,
-        remoteAdapter,
-        conflictResolver,
-        queueManager,
-        conflictDetector,
-        logger,
-        config,
-        connectivityChecker,
-        isolateHelper,
-        deviceId,
-        options,
-        scope,
-      ));
-}
-
-/// Executes the sync process in a separate isolate.
-Future<(DatumSyncResult<T>, List<DatumSyncEvent<T>>)> _runSyncInIsolate<T extends DatumEntityInterface>(
-  String userId,
-  LocalAdapter<T> localAdapter,
-  RemoteAdapter<T> remoteAdapter,
-  DatumConflictResolver<T> conflictResolver,
-  QueueManager<T> queueManager,
-  DatumConflictDetector<T> conflictDetector,
-  DatumLogger logger,
-  DatumConfig<T> config,
-  DatumConnectivityChecker connectivityChecker,
-  IsolateHelper isolateHelper,
-  String? deviceId,
-  DatumSyncOptions<T>? options,
-  DatumSyncScope? scope,
-) async {
-  // Create dummy controllers for the isolated engine since we only care about the return values
-  // and the side effects on the adapters.
-  final dummyEventController = StreamController<DatumSyncEvent<T>>();
-  final isolateStatus = signal(DatumSyncStatusSnapshot.initial(userId));
-  final isolateMetadata = signal<DatumSyncMetadata?>(null);
-
-  try {
-    final engine = DatumSyncEngine<T>(
-        localAdapter: localAdapter,
-        remoteAdapter: remoteAdapter,
-        conflictResolver: conflictResolver,
-        queueManager: queueManager,
-        conflictDetector: conflictDetector,
-        logger: logger,
-        config: config,
-        connectivityChecker: connectivityChecker,
-        eventController: dummyEventController,
-        statusSignal: isolateStatus,
-        metadataSignal: isolateMetadata,
-        isolateHelper: isolateHelper,
-        deviceId: deviceId);
-
-    return await engine.synchronize(
-      userId,
-      options: options,
-      scope: scope,
-    );
-  } finally {
-    dummyEventController.close();
-    isolateStatus.dispose();
-    isolateMetadata.dispose();
+    return localAdapter.transaction(() async => [
+          for (final id in ids)
+            if (await delete(id: id, userId: userId, source: source, forceRemoteSync: forceRemoteSync, behavior: behavior)) id,
+        ]);
   }
 }

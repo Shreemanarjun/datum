@@ -114,7 +114,7 @@ class _SimpleDatumPageState extends State<SimpleDatumPage> with GlobalHelper {
   }
 
   Future<void> _saveTask(Task task) => _run('updating',
-      () => Datum.instance.updateAndSync(item: task, userId: task.userId));
+      () => Datum.instance.pushAndSync(item: task, userId: task.userId));
 
   Future<void> _updateTask(Task task) async {
     if (!mounted) return;

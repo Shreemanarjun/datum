@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 /// Whether this process is an AOT-compiled executable (`dart compile exe`)
@@ -77,5 +78,27 @@ Future<void> runBenchSuite(
     for (final MapEntry(:key, :value) in cases.entries) {
       print((await bench(key, value, runs: runs)).row);
     }
+  }
+}
+
+/// Runs [body] and returns its result with the longest time the event loop
+/// of this isolate went without running a 1 ms timer.
+Future<(R, Duration)> withLongestStall<R>(Future<R> Function() body) async {
+  final watch = Stopwatch()..start();
+  var last = Duration.zero;
+  var longest = Duration.zero;
+  void tick([Timer? _]) {
+    final gap = watch.elapsed - last;
+    if (gap > longest) longest = gap;
+    last = watch.elapsed;
+  }
+
+  final ticker = Timer.periodic(const Duration(milliseconds: 1), tick);
+  try {
+    final result = await body();
+    tick();
+    return (result, longest);
+  } finally {
+    ticker.cancel();
   }
 }

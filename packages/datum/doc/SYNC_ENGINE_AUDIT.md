@@ -83,7 +83,7 @@ else says why.
 | Capability | Others | Datum |
 |---|---|---|
 | Storage size, compaction | LiteCore, Realm, Turso | Had: `getStorageSize`. Added: `purgeTombstones` |
-| Background isolate | — | Had: `useIsolateSync` |
+| Background isolate | — | Hashing of large stores only (`IsolateHelper`) |
 | Metrics, logging, observers | Turso, Mozilla, PowerSync | Had |
 | Attachments / blobs | LiteCore | Not a goal: see §3 |
 

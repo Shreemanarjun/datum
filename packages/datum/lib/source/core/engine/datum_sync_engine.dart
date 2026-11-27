@@ -429,7 +429,6 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
           _notifyObservers(progressEvent);
         }
       },
-      logger: logger,
     );
     return bytesPushed;
   }
@@ -545,8 +544,8 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
     await queueManager.update(operation.copyWith(parkedError: e is DatumException ? e.message : '$e'));
     _blockedEntityIds.add(operation.entityId);
 
-    // Rethrown so a fail-fast execution strategy stops; wrapped so the typed
-    // exception also survives an isolate boundary.
+    // Rethrown so a fail-fast execution strategy stops; wrapped so the events
+    // generated so far reach the caller.
     throw SyncExceptionWithEvents(e, stackTrace, generatedEvents);
   }
 

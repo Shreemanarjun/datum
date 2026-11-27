@@ -6,7 +6,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
 import 'package:talker_flutter/talker_flutter.dart';
-import 'package:example/isolate_logger.dart';
 import 'package:datum/source/utils/datum_logger.dart' as datum_logger;
 
 // coverage:ignore-file
@@ -23,15 +22,8 @@ final talker = TalkerFlutter.init(
   ),
 );
 
-/// Isolate logger that wraps the global talker for cross-isolate logging
-/// This should be accessed carefully to avoid multiple instances
-IsolateLogger? _isolateLogger;
-
-/// Get the global isolate logger, creating it if necessary
-IsolateLogger get isolateLogger {
-  _isolateLogger ??= IsolateLogger(_TalkerDatumLogger(talker));
-  return _isolateLogger!;
-}
+/// Sends Datum's logs to the global [talker].
+final datum_logger.DatumLogger datumLogger = _TalkerDatumLogger(talker);
 
 /// Private class that adapts Talker to DatumLogger interface
 class _TalkerDatumLogger implements datum_logger.DatumLogger {
@@ -174,9 +166,6 @@ class _TalkerDatumLogger implements datum_logger.DatumLogger {
 
     return buffer.toString();
   }
-
-  @override
-  datum_logger.DatumLogger getWorkerLogger() => this;
 }
 
 /// Replaces the splash tree with the app built by [builder].

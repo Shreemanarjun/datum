@@ -31,6 +31,9 @@ Future<void> _until(WidgetTester tester, bool Function() done, String what, {Dur
 
 bool _shows(Finder finder) => finder.evaluate().isNotEmpty;
 
+// The Task entry of the strip; other types' syncs may be shown before it.
+final _uploaded = RegExp(r'Task sync \d+ ms ↑1');
+
 String _strip(WidgetTester tester) => tester.widget<Text>(find.descendant(of: find.byType(SyncTimingStrip), matching: find.byType(Text)).first).data!;
 
 // Scenarios: device.auto (packages/datum/doc/SYNC_SCENARIOS.md)
@@ -90,11 +93,11 @@ void main() {
     await _until(tester, () => _shows(find.text('Create Task')), 'the create dialog');
     await tester.enterText(find.byType(EditableText).first, 'made on this device');
     await tester.tap(find.text('Create'));
-    await _until(tester, () => _shows(find.text('made on this device')) && RegExp(r'^Task sync \d+ ms ↑1').hasMatch(_strip(tester)), 'the task and its upload in the strip');
+    await _until(tester, () => _shows(find.text('made on this device')) && _uploaded.hasMatch(_strip(tester)), 'the task and its upload in the strip');
     // Long enough for a second, pointless sync to have shown up.
     await tester.pump(const Duration(seconds: 1));
     expect(cycles.map((c) => c.syncedCount), [1], reason: 'one edit is one sync cycle');
-    expect(_strip(tester), matches(RegExp(r'^Task sync \d+ ms ↑1')), reason: 'no later cycle replaced it');
+    expect(_strip(tester), contains(_uploaded), reason: 'no later cycle replaced it');
     final rows = await other.from('tasks').select().eq('user_id', userId);
     expect(rows.map((r) => r['title']), ['made on this device'], reason: 'the other device can read it');
     expect(await tasks.getPendingCount(userId), 0);
@@ -106,7 +109,7 @@ void main() {
     final changed = {...mine, 'title': 'changed on the other device', 'version': (mine['version'] as int) + 1, 'modified_at': stamp()};
     await other.from('tasks').upsert(changed);
     await _until(tester, () => _shows(find.text('changed on the other device')), 'the edit of the other device');
-    await _until(tester, () => _strip(tester).startsWith('Task live ↓1'), 'the live change in the strip');
+    await _until(tester, () => _strip(tester).contains('Task live ↓1'), 'the live change in the strip');
     expect(_shows(find.text('made on this device')), isFalse);
 
     // 3. The other device adds a task, then deletes it.
@@ -127,7 +130,7 @@ void main() {
     final tick = find.byType(Checkbox).hitTestable();
     await _until(tester, () => _shows(tick), 'the checkbox to be reachable');
     await tester.tap(tick.first);
-    await _until(tester, () => RegExp(r'^Task sync \d+ ms ↑1').hasMatch(_strip(tester)), 'the tick to upload');
+    await _until(tester, () => _uploaded.hasMatch(_strip(tester)), 'the tick to upload');
     await tester.pump(const Duration(seconds: 1));
     expect(cycles.map((c) => c.syncedCount), [1, 1]);
     final server = (await other.from('tasks').select().eq('id', mine['id'] as String)).single;

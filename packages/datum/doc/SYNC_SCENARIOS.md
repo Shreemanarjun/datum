@@ -271,6 +271,7 @@ Suite: `datum/test/integration/local_server_integration_test.dart`
 - `corrupted JSON response surfaces as SerializationException; recovery works`
 - `401 pauses sync with the op untouched; signing back in resumes and pushes it`
 - `syncAfterWriteDelay: a burst of local writes uploads in one debounced sync, no sync call`
+- `a device whose first cycle only uploaded still downloads everything older on its first pull`
 - `a write whose answer is lost is sent again under the same key and applied once`
 - `429 with Retry-After: the op is retried by itself, no sooner than the server asked`
 - `a throttled pull (429 + Retry-After) fails the cycle and is retried once the wait is over`
@@ -291,6 +292,8 @@ Suite: `datum/test/integration/delta_sync_integration_test.dart`
 - `enableDeltaSync: false always pulls full even when the adapter is capable`
 - `forceFullSync pulls everything even on a delta-capable adapter`
 - `a server that can no longer serve the watermark (410) gets a full pull instead of a failed sync`
+- `a server clock 20 minutes $label the device hides no row from a delta pull`
+- `a remote that does not report its clock keeps the device-clock watermark`
 - `detectRemoteDeletions forces full pulls (needs the complete remote id set)`
 
 ## sync.cursor: Incremental pulls by cursor
@@ -367,6 +370,8 @@ Suite: `datum_test/lib/src/migration_conformance.dart`
 - `a failed chain records only the failing step, as failed`
 - `resume from stored version runs only the remaining steps`
 - `a successful migration runs once across an app relaunch`
+- `operations queued before an app update are migrated with the rows and upload in the new shape`
+- `a failed migration leaves the rows and the queued operations as they were`
 
 ## state.signals: State an app reads (signals)
 

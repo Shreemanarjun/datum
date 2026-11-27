@@ -1,4 +1,5 @@
 import 'package:datum/datum.dart';
+import 'package:datum/source/core/facade/_internal.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:test/test.dart';
 

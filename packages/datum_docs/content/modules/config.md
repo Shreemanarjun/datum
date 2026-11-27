@@ -329,10 +329,6 @@ final config = DatumConfig(
 
   // Local-only/system user IDs that must never be auto-discovered or synced
   excludedSyncUserIds: {'automatic-system'},
-
-  // Offload the entire sync cycle to a background isolate. Requires adapters
-  // that can be sent to (or re-established in) another isolate.
-  useIsolateSync: false,
 );
 ```
 
@@ -342,7 +338,6 @@ final config = DatumConfig(
 - **`enableMetadataHashCache`**: Keeps sync-metadata hashing O(1) for idle cycles. Disable only if something writes to local storage completely out-of-band.
 - **`enableDeltaSync`** / **`deltaSyncOverlap`**: Incremental pulls fetch only entities modified since the last sync watermark. First syncs and `detectRemoteDeletions` cycles still perform full pulls.
 - **`excludedSyncUserIds`**: Explicit `synchronize(userId)` calls for excluded users are skipped too.
-- **`useIsolateSync`**: Runs synchronization off the main isolate.
 
 ## Entity-Specific Configuration
 

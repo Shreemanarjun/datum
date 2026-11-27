@@ -78,11 +78,8 @@ with `flutter test` (mean of 5 runs).
 
 ## State in signals (`signals_core`), 2026-11-27
 
-The engine's state holders (sync status, health, metadata, next sync time,
-metrics) changed from rxdart subjects to `signals_core` signals. "Before" is
-commit `c84704d`, the last one with subjects; "after" is the signals change on
-top of it, nothing else. Apple M1 Pro, Dart 3.13.4, same `pubspec.lock` for
-both.
+Before: commit `c84704d`, state in rxdart subjects. After: state in
+`signals_core` signals. Apple M1 Pro, Dart 3.13.4, same `pubspec.lock`.
 
 ```sh
 RUNS=3,5,10 PKGS=datum tool/bench.sh c84704d
@@ -92,97 +89,75 @@ RUNS=3,5,10 PKGS=datum tool/bench.sh c84704d
 
 | Case | Mode | Before | After | Median |
 |---|---|---|---|---:|
-| `push` x500 | JIT | 5.14 / 4.94 / 4.62 / 0.50 | 5.24 / 5.17 / 4.65 / 0.52 | +5% |
-| `push` x500 | AOT | 5.61 / 5.48 / 5.11 / 0.52 | 5.75 / 5.60 / 5.27 / 0.46 | +2% |
-| sync 500 queued creates, status watched | JIT | 6.58 / 6.64 / 6.18 / 0.20 | 6.66 / 6.67 / 6.49 / 0.10 | +0% |
-| sync 500 queued creates, status watched | AOT | 6.69 / 6.63 / 6.57 / 0.15 | 6.65 / 6.61 / 6.49 / 0.16 | -0% |
-| status written 10,000 times, watched | JIT | 3.78 / 3.72 / 3.65 / 0.17 | 16.24 / 16.31 / 15.28 / 0.61 | +338% |
-| status written 10,000 times, watched | AOT | 4.77 / 4.75 / 4.73 / 0.07 | 6.22 / 6.11 / 5.86 / 0.34 | +29% |
-| `watchAll` during a 500-write burst | JIT | 2.67 / 2.71 / 2.34 / 0.23 | 3.02 / 2.81 / 2.55 / 0.41 | +4% |
-| `watchAll` during a 500-write burst | AOT | 2.61 / 2.53 / 2.34 / 0.15 | 2.62 / 2.70 / 1.31 / 0.54 | +7% |
-| sync after 1 write, 5,000-item store | JIT | 33.69 / 34.19 / 31.10 / 1.89 | 35.59 / 34.95 / 31.89 / 2.73 | +2% |
-| sync after 1 write, 5,000-item store | AOT | 37.38 / 37.42 / 35.80 / 1.20 | 37.71 / 37.75 / 35.84 / 1.13 | +1% |
-| longest isolate stall in that sync | JIT | 10.90 / 10.51 / 10.03 / 1.15 | 13.25 / 12.29 / 11.54 / 1.81 | +17% |
-| longest isolate stall in that sync | AOT | 14.51 / 14.37 / 14.07 / 0.53 | 16.89 / 14.73 / 14.32 / 6.48 | +3% |
-| pull 2,000 remote items | JIT | 43.45 / 42.54 / 41.71 / 2.10 | 44.72 / 44.20 / 43.60 / 1.61 | +4% |
-| pull 2,000 remote items | AOT | 44.69 / 44.75 / 43.63 / 0.68 | 46.85 / 46.86 / 45.75 / 0.69 | +5% |
-| `Datum.synchronize`, 3 types x 1,000, 20 pending, 2 ms round-trip | JIT | 97.28 / 96.76 / 92.61 / 2.84 | 96.21 / 97.41 / 92.61 / 2.69 | +1% |
-| `Datum.synchronize`, 3 types x 1,000, 20 pending, 2 ms round-trip | AOT | 97.91 / 97.92 / 93.99 / 2.45 | 98.97 / 99.02 / 95.30 / 2.03 | +1% |
+| `push` x500 | JIT | 4.81 / 4.77 / 4.50 / 0.27 | 4.85 / 4.62 / 4.31 / 0.64 | -3% |
+| `push` x500 | AOT | 5.55 / 5.43 / 5.09 / 0.49 | 4.62 / 4.61 / 4.45 / 0.18 | -15% |
+| sync 500 queued creates, status watched | JIT | 6.82 / 6.80 / 6.36 / 0.31 | 5.35 / 5.28 / 4.92 / 0.39 | -22% |
+| sync 500 queued creates, status watched | AOT | 6.51 / 6.52 / 6.47 / 0.02 | 4.55 / 4.50 / 4.45 / 0.12 | -31% |
+| status written 10,000 times, watched | JIT | 3.83 / 3.81 / 3.59 / 0.19 | 4.96 / 4.73 / 4.49 / 0.51 | +24% |
+| status written 10,000 times, watched | AOT | 4.86 / 4.81 / 4.74 / 0.13 | 5.52 / 5.51 / 5.14 / 0.37 | +15% |
+| `watchAll` during a 500-write burst | JIT | 2.67 / 2.56 / 2.32 / 0.34 | 2.52 / 2.53 / 2.08 / 0.31 | -1% |
+| `watchAll` during a 500-write burst | AOT | 2.50 / 2.42 / 2.29 / 0.34 | 2.33 / 2.41 / 1.41 / 0.35 | -0% |
+| sync after 1 write, 5,000-item store | JIT | 32.15 / 31.33 / 30.19 / 2.17 | 34.84 / 34.47 / 33.13 / 1.26 | +10% |
+| sync after 1 write, 5,000-item store | AOT | 36.95 / 36.45 / 35.12 / 1.59 | 38.89 / 37.74 / 36.20 / 4.39 | +4% |
+| longest isolate stall in that sync | JIT | 11.25 / 10.59 / 9.94 / 1.58 | 13.49 / 12.80 / 11.72 / 1.85 | +21% |
+| longest isolate stall in that sync | AOT | 15.01 / 14.28 / 14.11 / 1.48 | 15.45 / 15.41 / 14.97 / 0.40 | +8% |
+| pull 2,000 remote items | JIT | 41.60 / 41.05 / 39.85 / 1.62 | 46.97 / 45.68 / 45.08 / 2.72 | +11% |
+| pull 2,000 remote items | AOT | 44.36 / 44.17 / 43.51 / 0.86 | 46.53 / 46.53 / 45.52 / 0.69 | +5% |
+| `Datum.synchronize`, 3 types x 1,000, 20 pending, 2 ms round-trip | JIT | 89.39 / 88.84 / 87.91 / 1.53 | 90.05 / 90.08 / 85.78 / 2.04 | +1% |
+| `Datum.synchronize`, 3 types x 1,000, 20 pending, 2 ms round-trip | AOT | 90.62 / 90.84 / 88.74 / 1.40 | 91.61 / 91.61 / 89.67 / 1.01 | +1% |
 
 ### Median by run count (3 / 5 / 10 runs), ms
 
 | Case | Mode | Before | After |
 |---|---|---|---|
-| `push` x500 | JIT | 12.09 / 6.79 / 4.94 | 11.86 / 6.54 / 5.17 |
-| `push` x500 | AOT | 5.44 / 5.75 / 5.48 | 6.75 / 5.89 / 5.60 |
-| sync 500 queued creates, status watched | JIT | 11.00 / 7.82 / 6.64 | 9.87 / 7.83 / 6.67 |
-| sync 500 queued creates, status watched | AOT | 7.25 / 6.67 / 6.63 | 7.08 / 6.47 / 6.61 |
-| status written 10,000 times, watched | JIT | 4.75 / 3.79 / 3.72 | 16.40 / 16.15 / 16.31 |
-| status written 10,000 times, watched | AOT | 5.63 / 4.93 / 4.75 | 7.30 / 6.08 / 6.11 |
-| `watchAll` during a 500-write burst | JIT | 3.24 / 3.13 / 2.71 | 1.96 / 3.11 / 2.81 |
-| `watchAll` during a 500-write burst | AOT | 2.88 / 2.77 / 2.53 | 2.76 / 2.77 / 2.70 |
-| sync after 1 write, 5,000-item store | JIT | 33.97 / 33.75 / 34.19 | 35.17 / 35.73 / 34.95 |
-| sync after 1 write, 5,000-item store | AOT | 37.38 / 37.88 / 37.42 | 37.72 / 38.57 / 37.75 |
-| longest isolate stall in that sync | JIT | 10.86 / 10.69 / 10.51 | 11.97 / 11.84 / 12.29 |
-| longest isolate stall in that sync | AOT | 15.14 / 14.88 / 14.37 | 15.48 / 15.37 / 14.73 |
-| pull 2,000 remote items | JIT | 43.85 / 44.09 / 42.54 | 45.87 / 44.87 / 44.20 |
-| pull 2,000 remote items | AOT | 46.07 / 45.13 / 44.75 | 45.14 / 45.79 / 46.86 |
-| `Datum.synchronize`, 3 types x 1,000, 20 pending, 2 ms round-trip | JIT | 102.45 / 99.16 / 96.76 | 102.89 / 98.60 / 97.41 |
-| `Datum.synchronize`, 3 types x 1,000, 20 pending, 2 ms round-trip | AOT | 101.56 / 100.45 / 97.92 | 101.09 / 97.44 / 99.02 |
+| `push` x500 | JIT | 13.67 / 6.26 / 4.77 | 13.62 / 5.33 / 4.62 |
+| `push` x500 | AOT | 6.93 / 5.44 / 5.43 | 5.96 / 4.74 / 4.61 |
+| sync 500 queued creates, status watched | JIT | 10.08 / 7.78 / 6.80 | 10.64 / 6.20 / 5.28 |
+| sync 500 queued creates, status watched | AOT | 6.79 / 6.50 / 6.52 | 4.95 / 4.87 / 4.50 |
+| status written 10,000 times, watched | JIT | 4.39 / 3.83 / 3.81 | 5.65 / 4.59 / 4.73 |
+| status written 10,000 times, watched | AOT | 5.72 / 4.77 / 4.81 | 5.78 / 5.28 / 5.51 |
+| `watchAll` during a 500-write burst | JIT | 3.08 / 2.82 / 2.56 | 3.06 / 2.63 / 2.53 |
+| `watchAll` during a 500-write burst | AOT | 2.62 / 2.51 / 2.42 | 2.63 / 2.52 / 2.41 |
+| sync after 1 write, 5,000-item store | JIT | 34.99 / 34.85 / 31.33 | 35.76 / 34.81 / 34.47 |
+| sync after 1 write, 5,000-item store | AOT | 36.41 / 36.56 / 36.45 | 38.63 / 37.31 / 37.74 |
+| longest isolate stall in that sync | JIT | 14.22 / 10.68 / 10.59 | 15.06 / 12.37 / 12.80 |
+| longest isolate stall in that sync | AOT | 14.38 / 14.42 / 14.28 | 15.13 / 15.32 / 15.41 |
+| pull 2,000 remote items | JIT | 43.56 / 44.05 / 41.05 | 47.53 / 46.76 / 45.68 |
+| pull 2,000 remote items | AOT | 45.12 / 44.83 / 44.17 | 45.19 / 46.95 / 46.53 |
+| `Datum.synchronize`, 3 types x 1,000, 20 pending, 2 ms round-trip | JIT | 94.20 / 92.72 / 88.84 | 92.32 / 91.66 / 90.08 |
+| `Datum.synchronize`, 3 types x 1,000, 20 pending, 2 ms round-trip | AOT | 91.15 / 91.92 / 90.84 | 92.10 / 91.53 / 91.61 |
 
 ### The two builds run alternately
 
-The script runs one tree after the other, so a slow minute of the machine
-lands on one side. Here the two builds took turns (before, after, before,
-after, ...), three rounds of 10 runs each; the value is the mean of the three
-medians, in ms.
+Three rounds of 10 runs each, before and after taking turns; mean of the
+three medians, ms.
 
 | Case | JIT before | JIT after | | AOT before | AOT after | |
 |---|---:|---:|---:|---:|---:|---:|
-| `push` x500 | 9.59 | 9.50 | -1% | 5.96 | 5.57 | -6% |
-| sync 500 queued creates, status watched | 8.72 | 8.84 | +1% | 6.87 | 6.76 | -2% |
-| status written 10,000 times, watched | 3.96 | 15.65 | +295% | 5.29 | 6.35 | +20% |
-| `watchAll` during a 500-write burst | 3.16 | 3.06 | -3% | 2.77 | 2.77 | +0% |
-| sync after 1 write, 5,000-item store | 31.88 | 33.28 | +4% | 37.11 | 37.50 | +1% |
-| longest isolate stall in that sync | 12.79 | 12.00 | -6% | 15.17 | 15.01 | -1% |
-| pull 2,000 remote items | 43.31 | 44.17 | +2% | 45.56 | 45.92 | +1% |
-| `Datum.synchronize`, 3 types x 1,000, 20 pending, 2 ms round-trip | 101.05 | 99.86 | -1% | 100.31 | 99.82 | -0% |
+| `push` x500 | 9.55 | 9.06 | -5% | 5.63 | 4.86 | -14% |
+| sync 500 queued creates, status watched | 8.66 | 7.25 | -16% | 6.72 | 4.47 | -33% |
+| status written 10,000 times, watched | 3.93 | 4.80 | +22% | 5.11 | 5.39 | +5% |
+| `watchAll` during a 500-write burst | 2.89 | 2.62 | -9% | 2.53 | 2.52 | -0% |
+| sync after 1 write, 5,000-item store | 32.66 | 33.23 | +2% | 36.66 | 36.38 | -1% |
+| longest isolate stall in that sync | 11.74 | 12.01 | +2% | 14.58 | 14.99 | +3% |
+| pull 2,000 remote items | 43.32 | 44.00 | +2% | 45.01 | 46.54 | +3% |
+| `Datum.synchronize`, 3 types x 1,000, 20 pending, 2 ms round-trip | 91.97 | 92.31 | +0% | 91.22 | 91.76 | +1% |
 
-### Reading the numbers
+Reading the numbers (alternating runs):
 
-- **A sync costs the same.** One sync cycle writes its state a handful of
-  times (the sync of the 5,000-item store writes 5 signals, counted with a
-  `SignalsObserver`), so the state holder is not on its path. Run alternately,
-  every sync case is within 2% in AOT and 6% in JIT (`push`, a local write,
-  is 6% faster in AOT), some faster and some
-  slower. Larger differences in the first two tables change sign with the
-  run order: the longest-stall case is +17% (JIT) there, where "after" ran
-  first, and -6% where "before" did.
-- **A status write costs about 0.1 µs more in a release build**: +20% to +29%
-  (AOT) in the case that does nothing but write the status 10,000 times with
-  a listener. A signal compares the new value with the old one before it
-  tells anybody, and tells nobody when they are equal; a subject did neither.
-- **In a debug build a write costs about 1.2 µs more.** `signals_core`
-  reports every write to DevTools in debug mode, building a log line from
-  the value. That is the JIT difference (+300%): with the observer off
-  (`signalsDevToolsEnabled = false`), 10,000 writes with a stream listener
-  take 1.5 ms instead of 11 ms (last table). Release builds do not contain
-  it.
-
-The state holders alone, 10,000 writes of a status snapshot, best of 12, ms:
-
-| | JIT | JIT, DevTools observer off | AOT |
-|---|---:|---:|---:|
-| subject, no listener | 0.07 | | 0.14 |
-| signal, no listener | 9.77 | 0.51 | 0.86 |
-| subject, stream listener | 0.74 | | 0.83 |
-| signal, `subscribe` callback | 10.23 | 0.97 | 0.99 |
-| signal, stream view (`watchSignal`) | 11.13 | 1.51 | 1.37 |
-| comparing two snapshots (`==`) | 0.29 | | 0.46 |
-
-`tool/bench.sh` now copies `pubspec.lock` into the baseline worktree. The
-lock file is not in git, so a baseline used to be measured with whatever
-versions resolved that day (here `async` 2.13.1 against 2.13.0).
+- A sync costs the same: every sync case is within 3%. One cycle writes its
+  state about five times.
+- Busy queues are faster: `push` x500 -14% and a sync of 500 queued creates
+  -33% (AOT). The in-memory store now queues and dequeues in constant time
+  and a pull reads the queue once. That came with this work, not from
+  signals.
+- A status write costs 5% more in AOT and 22% more in JIT (0.03 and 0.09 µs
+  per write) in the case that only writes the status 10,000 times.
+- The engine removes the `signals_core` observer when it starts
+  (`DatumConfig.signalsDevTools`); with it, a debug build logged every write
+  and that case took four times as long.
+- `tool/bench.sh` copies `pubspec.lock` into the baseline worktree, so both
+  sides use the same dependency versions.
 
 ## 50,000 rows, 2026-11-27
 

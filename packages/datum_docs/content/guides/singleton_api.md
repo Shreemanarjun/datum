@@ -154,7 +154,7 @@ final (savedTask, pushResult) = await Datum.instance.pushAndSync(
 );
 
 // Update and immediately sync
-final (updatedTask, updateResult) = await Datum.instance.updateAndSync(
+final (updatedTask, updateResult) = await Datum.instance.pushAndSync(
   item: task,
   userId: 'user123',
 );
@@ -522,7 +522,7 @@ final subscription = Datum.instance.watchAll<Task>(userId: 'user123')
   });
 
 // Watch a single entity
-final singleSub = Datum.instance.watchById<Task>('task-id', 'user123')
+final singleSub = Datum.instance.watchById<Task>('task-id', userId: 'user123')
   ?.listen((task) {
     if (task != null) {
       print('Task updated: ${task.title}');
