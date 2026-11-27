@@ -1,4 +1,5 @@
 import 'package:datum/datum.dart';
+import 'package:datum/signals.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:test/test.dart';
 
@@ -29,7 +30,7 @@ void main() {
     final statuses = <DatumSyncStatus>[];
     final healths = <DatumSyncHealth>[];
     // Derived state: recomputed only when what it reads changes.
-    final busy = Computed(() => manager.statusSignal.value.status == DatumSyncStatus.syncing);
+    final busy = computed(() => manager.statusSignal.value.status == DatumSyncStatus.syncing);
     final busyChanges = <bool>[];
     final stops = [
       effect(() => statuses.add(manager.statusSignal.value.status)),
@@ -121,4 +122,81 @@ void main() {
     expect(await datum.statusForUser('u1').first, datum.statusesSignal.value['u1']);
     expect(await datum.allHealths.first, datum.healthsSignal.value);
   });
+
+  // `package:datum/signals.dart` is all of signals_core: an app builds its
+  // own state on the engine's without a dependency of its own.
+  test('the whole signals library comes with the package, next to the engine', () {
+    final count = signal(1);
+    final later = lazySignal<int>();
+    final view = readonly(7);
+    final doubled = computed(() => count.value * 2);
+    final seen = <int>[];
+    final stop = effect(() => seen.add(doubled.value + view.value));
+    batch(() {
+      count.value = 2;
+      count.value = 3;
+    });
+    later.value = 5;
+    stop();
+    expect(seen, [9, 13], reason: 'two writes in one batch are one change');
+    expect(untracked(() => later.value), 5);
+    expect(listSignal([1]).length + mapSignal({'a': 1}).length + setSignal({1}).length, 3);
+  });
+
+  // In a debug build signals_core reports every signal it creates and writes
+  // to DevTools and the debug log, for the whole app.
+  test('the signals observer is removed when the engine starts, unless the config keeps it', () async {
+    final before = SignalsObserver.instance;
+    addTearDown(() {
+      SignalsObserver.instance = before;
+      Datum.resetForTesting();
+    });
+    Future<void> startManager(DatumConfig<TestEntity> config) async {
+      final manager = DatumManager<TestEntity>(
+        localAdapter: InMemoryLocalAdapter<TestEntity>(fromMap: TestEntity.fromJson),
+        remoteAdapter: MockRemoteAdapter<TestEntity>(fromJson: TestEntity.fromJson),
+        connectivity: online(),
+        datumConfig: config,
+      );
+      await manager.initialize();
+      manager.pauseSync();
+      await manager.dispose();
+    }
+
+    Future<void> startDatum(DatumConfig config) async {
+      Datum.resetForTesting();
+      final datum = (await Datum.initialize(config: config, connectivityChecker: online())).fold((error, _) => throw error, (datum) => datum);
+      await datum.dispose();
+    }
+
+    for (final (start, name) in [
+      (() => startManager(const DatumConfig<TestEntity>(enableLogging: false)), 'a manager'),
+      (() => startDatum(const DatumConfig(enableLogging: false)), 'Datum'),
+    ]) {
+      final observer = SignalsObserver.instance = _Recorder();
+      await start();
+      expect(SignalsObserver.instance, isNull, reason: '$name removes it by default');
+      expect(observer.lines.where((line) => line.contains('updated')), isEmpty, reason: 'no write of $name was reported');
+    }
+    for (final (start, name) in [
+      (() => startManager(const DatumConfig<TestEntity>(enableLogging: false, signalsDevTools: true)), 'a manager'),
+      (() => startDatum(const DatumConfig(enableLogging: false, signalsDevTools: true)), 'Datum'),
+    ]) {
+      final observer = SignalsObserver.instance = _Recorder();
+      await start();
+      expect(SignalsObserver.instance, same(observer), reason: '$name keeps it when asked');
+    }
+
+    // Kept, it sees the engine's signals under their names.
+    final observer = SignalsObserver.instance = _Recorder();
+    await startManager(const DatumConfig<TestEntity>(enableLogging: false, signalsDevTools: true));
+    expect(observer.lines, contains(matches(r'^signal updated: \[\d+\|datum\.TestEntity\.status\] => ')));
+  });
+}
+
+class _Recorder extends LoggingSignalsObserver {
+  final lines = <String>[];
+
+  @override
+  void log(String message) => lines.add(message);
 }

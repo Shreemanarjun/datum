@@ -42,10 +42,8 @@ class BenchStats {
   }
 }
 
-/// Times [measure] [runs] times after [warmup] untimed runs.
-///
-/// [measure] does its own setup and returns only the duration of the part
-/// under test, so per-run fixtures never pollute the numbers.
+/// Times [measure] [runs] times after [warmup] untimed runs. [measure] does
+/// its own setup and returns only the duration of the part under test.
 Future<BenchStats> bench(
   String name,
   Future<Duration> Function() measure, {

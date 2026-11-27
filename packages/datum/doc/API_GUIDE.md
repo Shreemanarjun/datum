@@ -144,15 +144,15 @@ DatumManager<CollabNote>(
 
 ## Sync state (signals)
 
-State is a `signals_core` signal; `package:datum/datum.dart` exports the
-library, so `effect`, `Watch` (with `signals_flutter`) and `.value` work
-with no other import.
+State is a `signals_core` signal. Read `.value` where it is shown: there is
+nothing to subscribe to, wait for or dispose, and the reader is told only
+when the value really changed.
 
 ```dart
 final tasks = Datum.manager<Task>();
 
-// Read where it is shown; it rebuilds when the engine changes it.
-Watch((context) => Text(tasks.statusSignal.value.status.name));
+// Flutter (signals_flutter): the smallest widget that shows it.
+SignalBuilder(builder: (context) => Text(tasks.statusSignal.value.status.name));
 
 // Derive your own state from it.
 final busy = computed(() => tasks.statusSignal.value.status == DatumSyncStatus.syncing);
@@ -168,14 +168,24 @@ final stop = effect(() => print(Datum.instance.healthsSignal.value));
 
 The stream getters (`statusStream`, `health`, `allHealths`, `metrics`) are
 views of the same signals. Things that happen (`onSyncCompleted`,
-`onLiveChangesApplied`, `onDataChange`, ...) are streams. `signal`,
-`computed`, `readonly` and `lazySignal` are not in the export, because
-`signals_flutter` has its own: a Flutter app imports `signals_flutter`, a
-Dart-only app `signals_core`.
+`onLiveChangesApplied`, `onDataChange`, ...) are streams.
 
-In debug builds `signals_core` reports every signal write to DevTools, which
-costs about a microsecond per write; `signalsDevToolsEnabled = false` turns
-it off. Release builds do not have it.
+Which import:
+
+| App | Imports | Gives |
+|---|---|---|
+| Flutter with `signals_flutter` | `datum.dart` + `signals_flutter.dart` | everything; `signal`, `computed`, `readonly`, `lazySignal` are the Flutter ones |
+| Dart only, or Flutter without `signals_flutter` | `datum.dart` + `package:datum/signals.dart` | all of `signals_core`, no dependency of your own |
+
+`datum.dart` alone exports the library without those four functions, because
+`signals_flutter` defines its own and both imports have to work in one file.
+
+`signals_core` has an observer that, in debug builds, reports every signal
+created and written to DevTools and the debug log, for the whole app. The
+engine removes it when it starts, so nothing is logged and a write costs the
+same as in release. `DatumConfig(signalsDevTools: true)` keeps it (or an
+observer you installed); the engine's signals then show under names such as
+`datum.Task.status`.
 
 ## Device-only fields
 
@@ -206,7 +216,9 @@ final result = await manager.tryPush(item: task, userId: userId);
 switch (result) {
   case Success(value: final saved): print(saved);
   case Failure(value: final DatumError e): switch (e) {
-    case NetworkError(isRetryable: final r): ...
+    case NetworkError(isRetryable: final r, statusCode: final status): ...
+    case AuthError(needsSignIn: true): ...   // session expired: sign in again
+    case AuthError(): ...                    // signed in, but not allowed
     case NotFoundError(): ...
     case ValidationError() || ConflictError() || StorageError() || UnknownError(): ...
   }

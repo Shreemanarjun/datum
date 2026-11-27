@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:collection/collection.dart';
 
+import 'package:datum/source/adapter/adapter_capabilities.dart';
 import 'package:datum/source/config/datum_config.dart';
 import 'package:datum/source/core/cascade_delete.dart';
 import 'package:datum/source/core/engine/datum_observer.dart';
@@ -307,8 +308,8 @@ class Datum {
   Stream<String?> get userChangeStream => _userChangeController.stream;
 
   // State lives in signals; the stream getters are views of them.
-  final _statuses = signal<Map<String, DatumSyncStatusSnapshot>>(const {});
-  final _metrics = signal(const DatumMetrics());
+  final _statuses = signal<Map<String, DatumSyncStatusSnapshot>>(const {}, options: const SignalOptions(name: 'datum.statuses'));
+  final _metrics = signal<DatumMetrics>(const DatumMetrics(), options: const SignalOptions(name: 'datum.metrics'));
 
   /// The sync status of every user this instance has synced, by user id.
   ReadonlySignal<Map<String, DatumSyncStatusSnapshot>> get statusesSignal => _statuses;
@@ -365,6 +366,7 @@ class Datum {
       if (_instance != null) {
         return Success(_instance!);
       }
+      config.applySignalsDevTools();
 
       // Default to in-memory persistence if none provided
       final DatumPersistence effectivePersistence = persistence ?? InMemoryDatumPersistence();
@@ -448,9 +450,8 @@ class Datum {
   String _yellow(Object text) => logger.colors ? '\x1B[33m$text\x1B[0m' : text.toString();
   String _cyan(Object text) => logger.colors ? '\x1B[36m$text\x1B[0m' : text.toString();
 
-  /// Who `DatumConfig.initialUserId` names, for the log. The option is a
-  /// callback, so printing it as is shows a closure, not a user; and a
-  /// callback that throws must not stop Datum from starting just to be logged.
+  /// Who `DatumConfig.initialUserId` names, for the log. A callback that
+  /// throws must not stop Datum from starting.
   static Future<String?> _describeInitialUser(DatumConfig config) async {
     final resolve = config.initialUserId;
     if (resolve == null) return null;
@@ -658,6 +659,8 @@ class Datum {
     logBuffer.writeln('│  ${_branch(isLast)}─ 🧩 Entity: ${_cyan(T)}');
     logBuffer.writeln('$indent├─ 🏠 Local Adapter: ${_green(registration.localAdapter.runtimeType)}');
     logBuffer.writeln('$indent├─ ☁️   Remote Adapter: ${_green(registration.remoteAdapter.runtimeType)}');
+    logBuffer.writeln('$indent├─ 🛡️  Overlapping uploads: ${_green(_overlappingUploads(registration.remoteAdapter))}');
+    logBuffer.writeln('$indent├─ 📥 Pulls: ${_green(_pulls(registration.remoteAdapter, registration.config ?? config))}');
     logBuffer.writeln('$indent├─ ⚖️  Conflict Resolver: ${_green(registration.conflictResolver?.runtimeType ?? 'Default (LastWriteWinsResolver)')}');
     logBuffer.writeln('$indent├─ 🔧 Custom Config: ${_green(registration.config != null)}');
     if (middlewares.isNotEmpty) {
@@ -670,6 +673,20 @@ class Datum {
     }
     logBuffer.writeln('$indent└─ 🤝 Relational: ${_green(isSubtype<RelationalDatumEntity, T>())}');
   }
+
+  /// What happens when two devices upload edits of one row at the same
+  /// moment: a property of the remote adapter.
+  static String _overlappingUploads(Object remoteAdapter) => remoteAdapter is GuardedWriteCapable
+      ? 'refused by the remote, then resolved'
+      : 'the last one stays unless rows carry a vector clock (the remote adapter is not GuardedWriteCapable)';
+
+  /// How much a pull reads, which the remote adapter's capabilities decide.
+  static String _pulls(Object remoteAdapter, DatumConfig config) => switch (remoteAdapter) {
+        _ when !config.enableDeltaSync => 'the whole table whenever something changed (enableDeltaSync is off)',
+        CursorSyncCapable() => 'changes since the last sync (cursor feed)',
+        DeltaSyncCapable() => 'changes since the last sync (by timestamp)',
+        _ => 'the whole table whenever something changed (the remote adapter is neither CursorSyncCapable nor DeltaSyncCapable)',
+      };
 
   /// The mark of an item in a printed tree: the last one closes the branch.
   static String _branch(bool isLast) => isLast ? '└' : '├';
@@ -808,10 +825,8 @@ class Datum {
     return false;
   }
 
-  /// When connectivity returns, synchronizes every user that has changes
-  /// waiting to upload, and every user that is being kept in sync
-  /// (auto-sync on): those may have missed remote changes while offline, and
-  /// would otherwise show old data until their next local change.
+  /// When connectivity returns, synchronizes every user with changes waiting
+  /// to upload and every auto-synced user (it may have missed remote changes).
   Future<void> _syncOnConnectivityRestoration() async {
     final userIds = <String>{for (final manager in _managers.allManagers) ...manager.autoSyncUserIds};
     for (final manager in _managers.allManagers) {
@@ -905,11 +920,8 @@ class Datum {
         }
       }
 
-      // ONE cycle per manager, in registration (dependency) order, so parents
-      // still reach the remote before their children. Each manager pays a
-      // single metadata pre-check, rehash and beacon write — the old push-all
-      // then pull-all flow ran two full cycles per manager, and double-counted
-      // the remaining pending operations in the aggregate result.
+      // One cycle per manager, in registration (dependency) order, so parents
+      // reach the remote before their children.
       final cycleOptions = (options ?? const DatumSyncOptions<DatumEntityInterface>()).copyWith(direction: direction);
       for (final manager in _managers.allManagers) {
         accumulate([await manager.synchronize(userId, options: cycleOptions)]);
@@ -956,9 +968,8 @@ class Datum {
 
   // CRUD operations remain the same but now use DatumEntityInterface
 
-  /// The manager for [item]. When `T` was inferred as the base interface
-  /// (e.g. from a `DatumSyncResult<DatumEntityInterface>` return context),
-  /// it is resolved by the item's runtime type instead of throwing.
+  /// The manager for [item]. When `T` was inferred as the base interface,
+  /// it is resolved by the item's runtime type.
   DatumManager<T> _managerFor<T extends DatumEntityInterface>(T item) =>
       T == DatumEntityInterface ? managerByType(item.runtimeType) as DatumManager<T> : Datum.manager<T>();
 

@@ -5,15 +5,12 @@ import 'package:meta/meta.dart';
 
 /// Defines the order of operations during a synchronization cycle.
 enum SyncDirection {
-  /// Push local changes first, then pull remote changes. An unsynced edit is
-  /// uploaded before this device looks at the remote row, so it replaces an
-  /// edit another device uploaded meanwhile: the last push wins, and no
-  /// resolver is asked on this device.
+  /// Push local changes first, then pull remote changes. An unsynced edit
+  /// replaces one another device uploaded meanwhile: no resolver is asked.
   pushThenPull,
 
-  /// Pull remote changes first, then push local changes. This is the
-  /// default: an unsynced edit of a row that changed remotely is a conflict
-  /// the resolver decides before anything is overwritten.
+  /// Pull remote changes first, then push local changes (the default). An
+  /// unsynced edit of a row that changed remotely goes to the resolver.
   pullThenPush,
 
   /// Only push local changes to the remote.
@@ -26,19 +23,16 @@ enum SyncDirection {
 /// Configuration passed when triggering a manual synchronization via `Datum.sync()`.
 @immutable
 class DatumSyncOptions<T extends DatumEntityInterface> {
-  /// Whether this cycle syncs deletions. When false, queued delete
-  /// operations stay queued (with any later ops for the same entity, to keep
-  /// order) and remote-deletion detection is skipped.
+  /// Whether this cycle syncs deletions. When false, queued deletes (and
+  /// later ops for the same entity) wait and remote deletions are not detected.
   final bool includeDeletes;
 
-  /// Whether conflicts found while pulling are resolved with the configured
-  /// resolver. When false they are only reported (`ConflictDetectedEvent`);
-  /// the local row and its queued operations are left untouched.
+  /// Whether conflicts found while pulling go to the resolver. When false
+  /// they are only reported (`ConflictDetectedEvent`) and nothing is changed.
   final bool resolveConflicts;
 
-  /// If true, forces a full pull of all remote data: the "nothing changed"
-  /// metadata shortcut is skipped and delta/cursor adapters are asked for
-  /// everything (`readAll`) instead of changes since the last sync.
+  /// If true, pulls all remote data: the "nothing changed" shortcut is
+  /// skipped and delta/cursor adapters are asked for everything.
   final bool forceFullSync;
 
   /// A custom batch size for this sync, overriding the one in [DatumConfig].
@@ -70,7 +64,7 @@ class DatumSyncOptions<T extends DatumEntityInterface> {
     this.reason,
   });
 
-  /// Why this sync runs — a free-form tag for logs and telemetry, reported in
+  /// Why this sync runs: a free-form tag reported in
   /// `DatumSyncStartedEvent.reason`. Syncs the engine starts itself use
   /// `auto`, `after-write`, `retry`, `retry-after` and `sign-in`.
   final String? reason;

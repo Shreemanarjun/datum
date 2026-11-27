@@ -3,11 +3,9 @@ import 'package:datum/source/core/models/datum_entity.dart';
 import 'package:datum/source/core/models/related_source.dart';
 import 'package:datum/source/core/models/relational_datum_entity.dart';
 
-/// How relation, cascade and user-switch code reaches sibling managers.
-///
-/// The `Datum` facade sits above the manager layer, so code down here must not
-/// import it. The facade installs its lookups instead; until it has, every
-/// lookup throws the same "not initialized" error the facade would.
+/// How relation, cascade and user-switch code reaches sibling managers
+/// without importing the `Datum` facade, which installs the lookups. Until
+/// it has, every lookup throws a "not initialized" error.
 abstract final class ManagerLocator {
   static Future<void> Function()? _refreshStreams;
 

@@ -2,8 +2,7 @@ import 'package:datum/datum.dart';
 import 'package:datum_test/datum_test.dart';
 
 /// The sync-stack suite over datum's own InMemoryLocalAdapter against every
-/// bundled remote (in-memory, HTTP timestamp delta, HTTP cursor feed). The
-/// in-memory local cannot be reopened, so crash cases skip.
+/// bundled remote. The in-memory local cannot be reopened: crash cases skip.
 void main() {
   runSyncConformanceMatrix(
     name: 'InMemoryLocal',

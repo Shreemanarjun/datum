@@ -39,8 +39,7 @@ sealed class Relation<T extends DatumEntityInterface> {
   dynamic get value;
 
   /// The manager of the related entity type, seen through its read side.
-  /// (The object is the `DatumManager<T>`; `Datum.manager<T>()` returns it
-  /// with its full API.)
+  /// `Datum.manager<T>()` returns the same object with its full API.
   RelatedSource<T> getRelatedManager() => RelatedSources.of<T>();
 
   /// Returns true if this relation should cascade delete operations.

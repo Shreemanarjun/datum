@@ -101,6 +101,7 @@ void main() {
     setUp(() {
       local = MockLocalAdapter();
       queue = MockQueueManager();
+      when(() => queue.revision).thenReturn(0);
       connectivity = MockConnectivityChecker();
       storedMetadata = null;
 
@@ -128,6 +129,7 @@ void main() {
       final aheadStamp = DateTime.utc(2099);
       when(() => remote.getSyncMetadata(any())).thenAnswer((_) async => null);
       when(() => remote.updateSyncMetadata(any(), any())).thenAnswer((_) async {});
+      when(() => remote.remoteNow()).thenAnswer((_) async => null);
       // First sync: no watermark yet → full pull.
       when(() => remote.readAll(userId: any(named: 'userId'), scope: any(named: 'scope'))).thenAnswer((_) async => [entity('e1', modifiedAt: aheadStamp)]);
 
@@ -213,6 +215,72 @@ void main() {
       verify(() => queue.dequeue('op3')).called(1);
       expect(result.failedCount, 0);
     });
+
+    test('an edit sent as a delta is never folded into a bulk upload of full rows', () async {
+      final remote = MockRemoteAdapter();
+      when(() => remote.getSyncMetadata(any())).thenAnswer((_) async => null);
+      when(() => remote.updateSyncMetadata(any(), any())).thenAnswer((_) async {});
+      when(() => remote.readAll(userId: any(named: 'userId'), scope: any(named: 'scope'))).thenAnswer((_) async => []);
+      when(() => remote.patch(id: any(named: 'id'), delta: any(named: 'delta'), userId: any(named: 'userId'))).thenAnswer((i) async => entity(i.namedArguments[#id] as String));
+      when(() => remote.update(any())).thenAnswer((_) async {});
+      when(() => remote.updateAll(any())).thenAnswer((_) async {});
+      // A delta first, then full rows: the delta must stay a patch, or it
+      // would overwrite fields another device changed.
+      when(() => queue.getPending(any())).thenAnswer((_) async => [
+            op('op1', 'e1', DatumOperationType.update).copyWith(delta: {'name': 'renamed'}),
+            op('op2', 'e2', DatumOperationType.update),
+            op('op3', 'e3', DatumOperationType.update),
+            op('op4', 'e4', DatumOperationType.update).copyWith(delta: {'name': 'renamed'}),
+          ]);
+
+      final engine = buildEngine(remote);
+      await engine.synchronize('u1', options: const DatumSyncOptions(direction: SyncDirection.pushOnly));
+
+      final patched = verify(() => remote.patch(id: captureAny(named: 'id'), delta: any(named: 'delta'), userId: any(named: 'userId'))).captured;
+      expect(patched, ['e1', 'e4']);
+      final bulk = verify(() => remote.updateAll(captureAny())).captured.single as List;
+      expect(bulk.map((e) => (e as TestDatumEntity).id), ['e2', 'e3']);
+      verifyNever(() => remote.update(any()));
+    });
+
+    // The bulk calls answer for the whole list, so one bad row fails all of
+    // them; the engine then sends the rows one by one.
+    for (final (kind, type, retryable) in [
+      ('create', DatumOperationType.create, true),
+      ('create', DatumOperationType.create, false),
+      ('update', DatumOperationType.update, true),
+      ('update', DatumOperationType.update, false),
+    ]) {
+      test('a bulk $kind with one row the server ${retryable ? 'cannot take right now' : 'rejects for good'} still uploads the others', () async {
+        final remote = MockRemoteAdapter();
+        final failure = retryable ? const NetworkException(message: 'e2 is busy', statusCode: 503) : const ValidationException(message: 'e2 is invalid');
+        when(() => remote.getSyncMetadata(any())).thenAnswer((_) async => null);
+        when(() => remote.updateSyncMetadata(any(), any())).thenAnswer((_) async {});
+        when(() => remote.readAll(userId: any(named: 'userId'), scope: any(named: 'scope'))).thenAnswer((_) async => []);
+        when(() => remote.createAll(any())).thenThrow(failure);
+        when(() => remote.updateAll(any())).thenThrow(failure);
+        Future<void> one(Invocation invocation) async {
+          if ((invocation.positionalArguments[0] as TestDatumEntity).id == 'e2') throw failure;
+        }
+
+        when(() => remote.create(any())).thenAnswer(one);
+        when(() => remote.update(any())).thenAnswer(one);
+        when(() => queue.getPending(any())).thenAnswer((_) async => [op('op1', 'e1', type), op('op2', 'e2', type), op('op3', 'e3', type)]);
+
+        final engine = buildEngine(remote);
+        final outcome = await Future.sync(() => engine.synchronize('u1', options: const DatumSyncOptions(direction: SyncDirection.pushOnly))).then<Object?>((r) => r.$1, onError: (Object e) => e);
+
+        final sentOneByOne = verify(() => type == DatumOperationType.create ? remote.create(captureAny()) : remote.update(captureAny())).captured;
+        expect(sentOneByOne.map((e) => (e as TestDatumEntity).id), ['e1', 'e2', 'e3'], reason: 'the row after the bad one is still sent');
+        verify(() => queue.dequeue('op1')).called(1);
+        verify(() => queue.dequeue('op3')).called(1);
+        verifyNever(() => queue.dequeue('op2'));
+        // The bad row stays queued: to be retried, or parked for the app.
+        final kept = verify(() => queue.update(captureAny())).captured.cast<DatumSyncOperation<TestDatumEntity>>().single;
+        expect((kept.id, kept.retryCount, kept.isParked), retryable ? ('op2', 1, false) : ('op2', 0, true));
+        if (retryable) expect((outcome as DatumSyncResult).syncedCount, 2);
+      });
+    }
 
     test('a cursor staged by an aborted pull is never persisted by a push-only cycle', () async {
       final remote = MockCursorRemoteAdapter();

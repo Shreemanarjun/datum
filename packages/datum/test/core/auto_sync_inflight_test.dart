@@ -54,10 +54,8 @@ class _Online implements DatumConnectivityChecker {
   Stream<bool> get onStatusChange => const Stream.empty();
 }
 
-/// The auto-sync timer removes itself while its sync runs. A stop/pause that
-/// lands in that window must still end the schedule — previously the
-/// in-flight run rescheduled itself forever after `stopAutoSync()`, and
-/// `pauseSync()` forgot the user so `resumeSync()` never restarted it.
+/// The auto-sync timer removes itself while its sync runs. A stop or pause
+/// that lands in that window must still end the schedule.
 void main() {
   late _GatedRemote remote;
   late DatumManager<_Item> m;

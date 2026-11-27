@@ -23,9 +23,8 @@ Stream<List<DatumSyncOperation>> _parked(String userId) => Datum.instance.events
         ])
     .distinct(const ListEquality<DatumSyncOperation>().equals);
 
-/// Tells the user that some changes could not sync and lets them retry.
-/// A parked write also blocks later edits of the same item, so it must not
-/// stay hidden.
+/// Tells the user that some changes could not sync and lets them retry: a
+/// parked write also blocks later edits of the same item.
 class ParkedOpsBanner extends StatefulWidget {
   const ParkedOpsBanner({super.key, required this.userId});
 

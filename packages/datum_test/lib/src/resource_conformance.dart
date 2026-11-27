@@ -63,18 +63,10 @@ Future<void> _pushAll(DatumManager<ConformanceEntity> m, Iterable<ConformanceEnt
 }
 
 /// Runs the Datum **resource conformance suite** for one local adapter,
-/// against a real HTTP remote ([LocalSyncServer]):
+/// against a real HTTP remote ([LocalSyncServer]): leaks, heap growth,
+/// storage growth, request budgets and event-loop stalls.
 ///
-/// - **Leaks:** a disposed manager — after syncing, watching, auto-sync and
-///   event subscriptions — is garbage-collectable; no timer stays alive.
-/// - **Memory:** the heap stays flat across many edit/sync cycles.
-/// - **Storage:** repeated edits of the same rows don't grow the row count,
-///   the pending queue or the stored size.
-/// - **Network:** an idle sync, a push and a pull each stay within a fixed
-///   request budget (no per-item round-trips, no N+1 reads).
-/// - **Responsiveness:** a large pull never blocks the event loop for long.
-///
-/// [createLocal] must return a fresh, initialized, EMPTY adapter each call.
+/// [createLocal] must return a fresh, initialized, empty adapter each call.
 void runResourceConformanceTests({required String name, required Future<LocalAdapter<ConformanceEntity>> Function() createLocal}) {
   group('$name resource conformance', () {
     final server = LocalSyncServer();

@@ -2,6 +2,45 @@ import 'package:datum/datum.dart';
 import 'package:test/test.dart';
 
 import 'conformance_entity.dart';
+import 'in_memory_remote_adapter.dart';
+import 'sync_stack_conformance.dart' show TestConnectivityChecker;
+
+/// [ConformanceEntity] as an updated app stores it: `name` is now `title`,
+/// and `priority` is new.
+class _UpgradedEntity extends ConformanceEntity {
+  _UpgradedEntity._(ConformanceEntity old, this.priority)
+    : super(
+        id: old.id,
+        userId: old.userId,
+        name: old.name,
+        value: old.value,
+        modifiedAt: old.modifiedAt,
+        createdAt: old.createdAt,
+        version: old.version,
+        isDeleted: old.isDeleted,
+      );
+
+  factory _UpgradedEntity.fromMap(Map<String, dynamic> map) => _UpgradedEntity._(
+    ConformanceEntity.fromMap({...map, 'name': map['title']}),
+    (map['priority'] as num?)?.toInt() ?? 0,
+  );
+
+  final int priority;
+
+  @override
+  Map<String, dynamic> toDatumMap({MapTarget target = MapTarget.local}) => {
+    ...super.toDatumMap(target: target)..remove('name'),
+    'title': name,
+    'priority': priority,
+  };
+
+  @override
+  Map<String, dynamic>? diff(covariant DatumEntityInterface oldVersion) {
+    final delta = super.diff(oldVersion);
+    if (delta != null && delta.containsKey('name')) delta['title'] = delta.remove('name');
+    return delta;
+  }
+}
 
 /// Runs the Datum **migration conformance suite** against a local adapter.
 ///
@@ -19,7 +58,11 @@ import 'conformance_entity.dart';
 /// - with [reopenLocal], a successful migration is run-once across a
 ///   simulated app relaunch;
 /// - the migration history (`getMigrationHistory`) lists every applied step
-///   in order, records a failing step as failed, and survives a relaunch.
+///   in order, records a failing step as failed, and survives a relaunch;
+/// - with [upgradeLocal] (reopens the same store with the given `fromMap`),
+///   operations queued before an app update are migrated with the rows (the
+///   update renames `name` to `title` and adds `priority`) and upload in the
+///   new shape; a failed migration leaves them as they were.
 ///
 /// Every test receives a fresh adapter from [createLocal] (already
 /// initialized) seeded with two [ConformanceEntity] rows, and disposes it
@@ -59,6 +102,7 @@ void runMigrationConformanceTests({
   required Future<LocalAdapter<ConformanceEntity>> Function() createLocal,
   Future<void> Function(LocalAdapter<ConformanceEntity> adapter)? destroyLocal,
   Future<LocalAdapter<ConformanceEntity>> Function()? reopenLocal,
+  Future<LocalAdapter<ConformanceEntity>> Function(ConformanceEntity Function(Map<String, dynamic> map) fromMap)? upgradeLocal,
   bool sqlPath = false,
   String? table,
 }) {
@@ -341,5 +385,171 @@ void runMigrationConformanceTests({
         );
       });
     }
+
+    if (upgradeLocal != null) {
+      _queuedOperationTests(
+        local: () => adapter,
+        reopen: (fromMap) async => adapter = await upgradeLocal(fromMap),
+        migrate: (migrations, targetVersion) => executorFor(migrations, targetVersion: targetVersion).execute(),
+        failingChain: failingChain,
+      );
+    }
+  });
+}
+
+typedef _Decoder = ConformanceEntity Function(Map<String, dynamic> map);
+
+/// The tests for operations queued when a migration runs. [reopen] opens the
+/// store again with a decoder, [migrate] runs a chain on the open store.
+void _queuedOperationTests({
+  required LocalAdapter<ConformanceEntity> Function() local,
+  required Future<LocalAdapter<ConformanceEntity>> Function(_Decoder fromMap) reopen,
+  required Future<MigrationResult> Function(List<SchemaMigration> migrations, int targetVersion) migrate,
+  required List<SchemaMigration> Function() failingChain,
+}) {
+  const user = 'conformance-user';
+  final backend = InMemoryRemoteBackend();
+  final managers = <DatumManager<ConformanceEntity>>[];
+  late TestConnectivityChecker connectivity;
+
+  setUp(() {
+    backend.reset();
+    connectivity = TestConnectivityChecker();
+  });
+
+  tearDown(() async {
+    for (final manager in managers) {
+      await manager.dispose();
+    }
+    managers.clear();
+    await connectivity.dispose();
+  });
+
+  /// A manager over the open store whose remote reads rows with [fromMap].
+  Future<DatumManager<ConformanceEntity>> boot(
+    _Decoder fromMap, {
+    int schemaVersion = 0,
+  }) async {
+    final manager = DatumManager<ConformanceEntity>(
+      localAdapter: local(),
+      remoteAdapter: InMemoryRemoteAdapter<ConformanceEntity>(backend: backend, fromMap: fromMap),
+      connectivity: connectivity,
+      datumConfig: DatumConfig<ConformanceEntity>(enableLogging: false, schemaVersion: schemaVersion),
+    );
+    await manager.initialize();
+    managers.add(manager);
+    return manager;
+  }
+
+  /// Before the update: syncs a, b and c, queues offline a create, an edit
+  /// (a delta), a delete and a parked edit, then closes. Returns the queue.
+  Future<List<DatumSyncOperation<ConformanceEntity>>> queueOffline() async {
+    final manager = await boot(ConformanceEntity.fromMap);
+    final adapter = local();
+    for (final id in ['a', 'b', 'c']) {
+      await manager.push(item: ConformanceEntity.make(id, name: 'name-$id', value: 1), userId: user);
+    }
+    expect((await manager.synchronize(user)).failedCount, 0);
+    expect(backend.rows[user]?.keys, unorderedEquals(['a', 'b', 'c']));
+
+    connectivity.setOnline(false);
+    await manager.push(item: ConformanceEntity.make('d', name: 'name-d', value: 4), userId: user);
+    await manager.push(item: (await adapter.read('a', userId: user))!.copyWith(name: 'edited-a'), userId: user);
+    await manager.delete(id: 'b', userId: user);
+    await manager.push(item: (await adapter.read('c', userId: user))!.copyWith(name: 'edited-c'), userId: user);
+    final last = (await adapter.getPendingOperations(user)).last;
+    await adapter.addPendingOperation(user, last.copyWith(parkedError: 'rejected', retryCount: 2));
+
+    final queue = await adapter.getPendingOperations(user);
+    expect(
+      [for (final op in queue) (op.type, op.entityId)],
+      [
+        (DatumOperationType.create, 'd'),
+        (DatumOperationType.update, 'a'),
+        (DatumOperationType.delete, 'b'),
+        (DatumOperationType.update, 'c'),
+      ],
+    );
+    expect(queue[1].delta, containsPair('name', 'edited-a'), reason: 'the edit is queued as a delta');
+    await manager.dispose();
+    return queue;
+  }
+
+  test('operations queued before an app update are migrated with the rows and upload in the new shape', () async {
+    final before = await queueOffline();
+
+    // The app update: the same store, read in the new shape.
+    final adapter = await reopen(_UpgradedEntity.fromMap);
+    final update = SchemaMigration(
+      fromVersion: 0,
+      toVersion: 1,
+      operations: [
+        ColumnOperation.rename('name', to: 'title'),
+        ColumnOperation.add('priority', defaultValue: 3),
+      ],
+    );
+    final result = await migrate([update], 1);
+    expect(result.success, isTrue, reason: '${result.migrationError}');
+
+    Object identity(DatumSyncOperation<ConformanceEntity> op) =>
+        (op.id, op.type, op.entityId, op.retryCount, op.parkedError, op.baseVersion, op.timestamp.millisecondsSinceEpoch);
+    final after = await adapter.getPendingOperations(user);
+    expect(after.map(identity), before.map(identity), reason: 'the same operations, in the same order');
+    expect((after.last.isParked, after.last.retryCount), (true, 2), reason: 'the parked operation stays parked');
+    expect(after.map((op) => op.delta), everyElement(isNull), reason: 'a delta written for the old schema is not sent');
+    expect(after.map((op) => op.data?.name), ['name-d', 'edited-a', anyOf(isNull, 'name-b'), 'edited-c']);
+
+    final raw = await (adapter as PendingQueueMigrationCapable).getRawPendingOperations();
+    expect(raw.map((op) => op['id']), before.map((op) => op.id));
+    for (final data in raw.map((op) => op['data'] as Map?).nonNulls) {
+      expect(data.containsKey('name'), isFalse, reason: 'the old key is gone from the payload');
+      expect(data['title'], isNotEmpty);
+      expect(data['priority'], 3, reason: 'the added field carries its default');
+    }
+    final rows = {for (final row in await adapter.readAll(userId: user)) row.id: row};
+    expect(
+      [for (final id in ['m1', 'a', 'c', 'd']) (rows[id]!.name, (rows[id]! as _UpgradedEntity).priority)],
+      [('first', 3), ('edited-a', 3), ('edited-c', 3), ('name-d', 3)],
+      reason: 'the rows are migrated too',
+    );
+
+    // The server takes the new shape with the update.
+    backend.rows[user]!.updateAll((_, row) => update.migrate(row));
+    connectivity.setOnline(true);
+    final manager = await boot(_UpgradedEntity.fromMap, schemaVersion: 1);
+    expect((await manager.synchronize(user)).failedCount, 0);
+    expect(
+      [for (final op in await manager.getPendingOperations(user)) (op.entityId, op.isParked)],
+      [('c', true)],
+      reason: 'everything but the parked operation is uploaded',
+    );
+    expect(await manager.retryParkedOperations(user), 1);
+    expect((await manager.synchronize(user)).failedCount, 0);
+    expect(await manager.getPendingOperations(user), isEmpty);
+
+    expect(
+      {
+        for (final MapEntry(key: id, value: row) in backend.rows[user]!.entries)
+          id: (row['title'], row['priority'], row.containsKey('name')),
+      },
+      {'a': ('edited-a', 3, false), 'c': ('edited-c', 3, false), 'd': ('name-d', 3, false)},
+      reason: 'the remote holds the rows in the new shape; b is deleted',
+    );
+  });
+
+  test('a failed migration leaves the rows and the queued operations as they were', () async {
+    await queueOffline();
+    final adapter = await reopen(ConformanceEntity.fromMap);
+    final queue = adapter as PendingQueueMigrationCapable;
+    final rows = await adapter.getAllRawData();
+    final queued = await queue.getRawPendingOperations();
+    expect(queued, hasLength(4));
+
+    final result = await migrate(failingChain(), 2);
+
+    expect(result.success, isFalse);
+    expect(await adapter.getAllRawData(), unorderedEquals(rows));
+    expect(await queue.getRawPendingOperations(), queued);
+    expect(await adapter.getStoredSchemaVersion(), 0);
   });
 }

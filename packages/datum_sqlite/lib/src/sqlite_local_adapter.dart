@@ -43,7 +43,8 @@ class SqliteLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T>
         WatchableAdapter,
         RawQueryCapable,
         SqlSchemaCapable,
-        SchemaFingerprintCapable {
+        SchemaFingerprintCapable,
+        PendingQueueMigrationCapable {
   SqliteLocalAdapter({
     required this.database,
     required this.table,
@@ -401,21 +402,27 @@ class SqliteLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T>
   Future<void> updateAll(List<T> entities) =>
       _writeAll(entities, DatumOperationType.update);
 
-  /// Writes [entities] in ONE transaction (one commit/fsync instead of one
-  /// per row), joining the caller's transaction if one is already open.
-  Future<void> _writeAll(List<T> entities, DatumOperationType type) async {
-    if (entities.isEmpty) return;
+  /// Runs [writes] in ONE transaction (one commit/fsync instead of one per
+  /// statement), joining the caller's transaction if one is already open.
+  void _atomic(void Function() writes) {
     final owns = database.autocommit;
     if (owns) database.execute('BEGIN IMMEDIATE');
     try {
-      for (final entity in entities) {
-        _insertRow(_rowOf(entity));
-      }
+      writes();
       if (owns) database.execute('COMMIT');
     } catch (_) {
       if (owns) database.execute('ROLLBACK');
       rethrow;
     }
+  }
+
+  Future<void> _writeAll(List<T> entities, DatumOperationType type) async {
+    if (entities.isEmpty) return;
+    _atomic(() {
+      for (final entity in entities) {
+        _insertRow(_rowOf(entity));
+      }
+    });
     for (final entity in entities) {
       _notify(entity.id, entity.userId, type, entity);
     }
@@ -532,6 +539,23 @@ class SqliteLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T>
       operationId,
     ]);
   }
+
+  @override
+  Future<List<Map<String, dynamic>>> getRawPendingOperations() async => [
+    for (final row in database.select('SELECT payload FROM ${_q(_pendingOpsTable)} ORDER BY rowid'))
+      Map<String, dynamic>.from(jsonDecode(row['payload'] as String) as Map),
+  ];
+
+  @override
+  Future<void> overwriteRawPendingOperations(List<Map<String, dynamic>> operations) async => _atomic(() {
+    database.execute('DELETE FROM ${_q(_pendingOpsTable)}');
+    for (final op in operations) {
+      database.execute(
+        'INSERT INTO ${_q(_pendingOpsTable)} (id, user_id, payload) VALUES (?, ?, ?)',
+        [op['id'], op['userId'], jsonEncode(op)],
+      );
+    }
+  });
 
   // --- Sync state ----------------------------------------------------------
 

@@ -1,18 +1,10 @@
 ## Unreleased
 
 - Persists the migration history in a `<table>__migrations` table.
-
-
-- Fix: entities whose map spells the key columns differently (`user_id`)
-  failed the `userId NOT NULL` insert; `id`/`userId` now come from the
-  entity itself.
-
-
-- ⚡ `createAll`/`updateAll` write in one transaction (joining an open one).
-- ⚡ Indexes on `userId` and the pending queue's `user_id`; `watchCount` uses
-  `COUNT(*)`, `watchFirst` uses `LIMIT 1`; watch streams coalesce bursts.
-- Fix: pending ops are returned in insertion order and a retried op keeps
-  its position (it used to move to the back via `INSERT OR REPLACE`).
+- `PendingQueueMigrationCapable`: a migration rewrites the queued operations too, in its transaction.
+- `createAll` / `updateAll` write in one transaction; indexes on `userId` and the pending queue; watch streams coalesce bursts.
+- Fix: entities with other key spellings (`user_id`) failed the insert.
+- Fix: pending operations come back in insertion order; a retried one keeps its position.
 
 ## 1.1.0
 

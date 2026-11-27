@@ -383,6 +383,54 @@ void main() {
     expect(server.storage['u1']?['idle'], isNull);
   });
 
+  test('a device whose first cycle only uploaded still downloads everything older on its first pull', () async {
+    // Rows another device uploaded long before this one first synced.
+    await manager.push(item: TestEntity.create('old1', 'u1', 'from before'), userId: 'u1');
+    await manager.push(item: TestEntity.create('old2', 'u1', 'from before'), userId: 'u1');
+    await manager.synchronize('u1');
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    final device = await newDevice();
+    addTearDown(device.dispose);
+    await device.push(item: TestEntity.create('mine', 'u1', 'new here'), userId: 'u1');
+    await device.synchronize('u1', options: const DatumSyncOptions(direction: SyncDirection.pushOnly));
+    expect((await device.readAll(userId: 'u1')).map((e) => e.id), ['mine']);
+
+    await device.synchronize('u1');
+    expect((await device.readAll(userId: 'u1')).map((e) => e.id).toSet(), {'mine', 'old1', 'old2'});
+  });
+
+  test('a write whose answer is lost is sent again under the same key and applied once', () async {
+    final device = await newDevice(
+      config: DatumConfig<TestEntity>(
+        errorRecoveryStrategy: DatumErrorRecoveryStrategy(shouldRetry: (e) async => e is NetworkException && e.isRetryable, backoffStrategy: const FixedBackoff(delay: Duration(hours: 1))),
+      ),
+    );
+    addTearDown(device.dispose);
+    const push = DatumSyncOptions<TestEntity>(direction: SyncDirection.pushOnly);
+    server.enforceVersions = true;
+    addTearDown(() => server.enforceVersions = false);
+
+    // A create and an edit, each applied by the server but never answered.
+    for (final (step, item) in [
+      ('create', TestEntity.create('e1', 'u1', 'first')),
+      ('edit', TestEntity.create('e1', 'u1', 'second').copyWith(version: 2)),
+    ]) {
+      await device.push(item: item, userId: 'u1');
+      server.loseNextWriteAnswers = 1;
+      await device.synchronize('u1', options: push).then<void>((_) {}, onError: (_) {});
+      expect(server.storage['u1']?['e1']?['name'], item.name, reason: '$step: the server has it');
+      expect(await device.getPendingCount('u1'), 1, reason: '$step: the device cannot know');
+
+      final replayed = server.replayedWrites;
+      await device.synchronize('u1', options: push);
+      expect(server.replayedWrites, replayed + 1, reason: '$step: recognised by its key, not applied again');
+      expect(await device.getPendingCount('u1'), 0);
+      expect(await device.getParkedOperations('u1'), isEmpty, reason: '$step: no stale-version rejection');
+    }
+    expect(server.storage['u1']?['e1']?['version'], 2);
+  });
+
   test('429 with Retry-After: the op is retried by itself, no sooner than the server asked', () async {
     final device = await newDevice(
       config: DatumConfig<TestEntity>(

@@ -40,6 +40,7 @@ void main() {
       remoteAdapter = MockRemoteAdapter<TestDatumEntity>();
       connectivity = MockConnectivityChecker();
       queueManager = MockQueueManager<TestDatumEntity>();
+      when(() => queueManager.revision).thenReturn(0);
 
       when(() => connectivity.isConnected).thenAnswer((_) async => true);
 

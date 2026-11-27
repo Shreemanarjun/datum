@@ -1,268 +1,73 @@
 # Unreleased
 
-- **State is held in signals (`signals_core`), and the package exports
-  them.** `DatumManager` has `statusSignal`, `healthSignal`,
-  `metadataSignal` and `nextSyncTimeSignal`; `Datum` has `statusesSignal`,
-  `metricsSignal` and `healthsSignal`. Read `.value` inside a `computed`, an
-  `effect` or a `Watch` (`signals_flutter`) and it follows the engine with no
-  subscription to manage. The stream getters (`statusStream`, `health`,
-  `allHealths`, `metrics`, ...) stay: they are views of the same signals, give
-  the current value first, and end when the manager is disposed.
-  - `package:datum/datum.dart` exports `signals_core`, except `signal`,
-    `computed`, `readonly` and `lazySignal`: `signals_flutter` defines its
-    own, and both imports must work side by side. A Dart-only app that
-    creates signals imports `package:signals_core/signals_core.dart`.
-  - A status written again with equal content notifies nobody (a stream
-    listener used to get it twice).
-  - rxdart is no longer a dependency, and the package is still pure Dart.
-  - **Breaking** for code that builds a `DatumSyncEngine` itself:
-    `statusSubject` / `metadataSubject` are now `statusSignal` /
-    `metadataSignal`.
-  - Cost: see "State in signals" in `benchmark/README.md`.
-- **Device-only fields.** `DatumEntityInterface.deviceOnlyFields` names keys
-  of the local map that never leave the device (a draft, a "seen" flag, a
-  cached thumbnail path). They are stored locally, kept when a pulled or
-  live remote row replaces the rest, left out of uploads, and ignored when
-  two rows are compared, so changing one neither queues an upload nor makes
-  a conflict. With `datum_generator`: `@DatumField(deviceOnly: true)`.
-  `ExcludableEntity.localOnlyFields` keys count as device-only.
-- Initialization log, three wrong lines:
-  - `Targeting initial user` printed the callback (`Closure: () =>
-    Future<String?> ...`) when `initialUserId` was a function; it now prints
-    the id the callback returned.
-  - `Total Data` and the sync counts came from the first entity type only;
-    they are the sum over all types.
-  - the tree marks (`├─` / `└─`) closed a branch before its last line.
+Design notes for the sync rules: `doc/SYNC_ENGINE_AUDIT.md`.
 
-- `LiveChangesAppliedEvent` / `DatumManager.onLiveChangesApplied`: fired
-  when changes received over the remote adapter's change stream (a realtime
-  feed) were saved: how many, how long it took, and when the latest was
-  made. No sync cycle runs for those, so nothing else told the app. The echo
-  of the device's own writes is not reported.
-- `DatumManager.autoSyncUserIds`. After the network comes back, users being
-  auto-synced are synced too, not only users with something to upload.
-- **Behavior change:** a sync on a delta- or cursor-capable remote always
-  asks for changes; the "nothing changed" metadata check is only used for
-  remotes that would otherwise re-read everything. A device that missed a
-  live update gets it on its next sync.
-- **Behavior change: what counts as a conflict.** A conflict is an unsynced
-  local edit of a row that changed remotely since the edit started, the same
-  version with different content, or concurrent vector clocks. Two cases that
-  used to go to the resolver no longer do:
-  - a pulled row that is newer than a local row with no unsynced edit
-    replaces it (same result as before with the default resolver; with
-    `LocalPriorityResolver`, a prompting resolver or `askUser`/`abort`,
-    ordinary edits from other devices used to be rejected or held);
-  - a remote row that has not changed since the local edit started is left
-    alone and the edit is uploaded. Before, `RemotePriorityResolver` threw
-    the unsynced edit away (after a failed upload, or on any pull-first
-    sync) and a merge resolver merged the edit with its own ancestor.
-- **Behavior change: live changes follow the pull rules.** A row received
-  over the remote adapter's change stream used to be saved as it came. A late
-  or repeated event rolled the row back to an older state, and an edit from
-  another device replaced a row with an unsynced local edit while that edit
-  stayed queued. Each live row is now screened like a pulled one
-  (`DatumSyncEngine.screenRemoteChanges`): newer than an untouched local row
-  is saved, a conflict with an unsynced edit goes to the resolver, and an
-  older or identical row is ignored.
-- **`GuardedWriteCapable`** (remote adapter capability): `createAllIfAbsent`,
-  `patchIfUnchanged`, `deleteIfUnchanged`. The remote refuses a create whose
-  id exists and an edit of a row that is past the version the edit started
-  from. A refused upload is not a failure: the edit stays queued, the engine
-  reads the row, the resolver decides, and the result is sent in the same
-  cycle. Two devices can then no longer overwrite each other's upload,
-  however their syncs overlap and whichever sync direction is used. Guarded
-  edits are sent one by one; creates still go out in bulk.
-- **Behavior change:** when a resolver keeps the local row or merges, its
-  result replaces the edits queued for that row (one full upload) instead of
-  being queued behind them.
-- A queued edit whose result is already on the remote (the upload arrived,
-  its acknowledgement did not) is recognized on the next pull and dropped,
-  also when it is the first of several edits of one row. Before, the row it
-  had itself uploaded could be taken for another device's change.
-- A live change the resolver took into the local store counts in
-  `LiveChangesAppliedEvent`.
-- `DatumSyncOperation.baseVersion`: the version the row had before the queued
-  edit. Persisted with the operation; operations queued by older builds
-  simply have none.
-- **Behavior change:** `DatumConfig.defaultSyncDirection` is now
-  `pullThenPush`. A device looks at the remote before it uploads, so
-  conflicting edits reach the resolver instead of the last upload silently
-  replacing the other. `pushThenPull` keeps the old order (last push wins).
-- **Sync scopes keep their own pull state.** The pull position (cursor or
-  watermark) and the "nothing changed" check were kept once per device, so
-  after syncing one `DatumSyncScope`, a sync of another scope was skipped or
-  started past the rows the first scope had filtered out, and never
-  downloaded them. Each scope now has its own state (the 16 most recently
-  used; a forgotten scope is read in full again), stored in the local sync
-  metadata under `DatumSyncEngine.syncScopesKey`.
-- A sync started while a debounced `syncAfterWriteDelay` sync is waiting
-  uploads the write; the debounced one no longer runs for nothing, also when
-  that sync takes longer than the delay (the debounced sync waits for a
-  running sync and starts only if something is still queued).
-- Fixes, all from comparing timestamps as text or finer than the local store
-  keeps them (now compared as instants, in milliseconds):
-  - the remote feed's echo of a local write was saved a second time;
-  - a row whose server timestamp has microseconds was reported and resolved
-    as a conflict on every pull;
-  - a local write's own change-stream echo was counted as downloaded bytes
-    (the echo is now recognized before the write returns).
-- Fix: a delete from the change stream that carries the row's last state
-  was dropped as a repeat of the upsert before it.
+## Breaking
 
-- **Breaking:** `TimeoutException` is now `DatumTimeoutException` (it
-  shadowed `dart:async`'s). A sync timeout throws it.
-- **Breaking:** `Relation.getRelatedManager()` returns `RelatedSource<T>`
-  (the manager's read side; the object is still the `DatumManager`). Entity
-  models no longer import the manager layer.
-- `push(expectedVersion:)`: throws `ConflictException` instead of
-  overwriting a row that changed since it was read.
-- `NetworkException.retryAfter` (HTTP `Retry-After`): failed operations and
-  failed cycles are retried no sooner than the server asked;
-  `DatumSyncResult.retryAfter` reports it.
-- `ResyncRequiredException`: thrown by an adapter's `readSince` /
-  `readChanges` when its watermark or cursor is no longer served; the engine
-  reads everything again (a cursor adapter restarts its feed).
-- `DatumSyncOptions.reason`, reported in `DatumSyncStartedEvent.reason`.
-  Syncs the engine starts itself use `auto`, `after-write`, `retry`,
-  `retry-after` and `sign-in`. `DatumSyncOptions.retype<E>()`.
-- A store whose schema version is newer than the app is refused when the app
-  versions its schema (`schemaVersion > 0` or any migration).
-- **Behavior change:** the `adaptive` cold-start strategy (the default) runs
-  a normal sync cycle instead of forcing a full re-read on every app start.
-- Local and remote maps may use different key names: the local store is
-  patched with its own diff, the remote gets the entity's `diff`.
+- `DatumConfig.defaultSyncDirection` is `pullThenPush`. `pushThenPull` keeps the old order (last push wins).
+- Conflicts: only an unsynced local edit against a row changed since that edit, the same version with different content, or concurrent vector clocks. A newer remote row over an untouched local one is taken; an unchanged remote row leaves the local edit alone.
+- A resolver's winner replaces the edits queued for that row.
+- `AuthError(needsSignIn:)` is a new `DatumError` case (was `UnknownError`).
+- `TimeoutException` is `DatumTimeoutException`.
+- `Relation.getRelatedManager()` returns `RelatedSource<T>`.
+- `watchById(id, {userId, includeDeleted})`: `userId` is named.
+- `LocalAdapter` gains `getMigrationHistory()` and `recordMigration()`.
+- `DatumSyncEngine(statusSignal:, metadataSignal:)` replace the two subjects; `DatumSyncStatusSnapshot` no longer extends `Equatable`.
+- rxdart is no longer a dependency.
 
+## Behavior changes
 
-- **New manager APIs:** `watchPendingOperations` / `watchPendingCount`,
-  `isPending`, `waitUntilSynced`, `cancelSync`, `restore` (undo a soft
-  delete), `purgeTombstones`, `clearUserData`, `getMigrationHistory`.
-- **Migration history:** every applied or failed migration step (versioned
-  and auto) is recorded as a `MigrationRecord` (name, versions, time,
-  duration, rows, error). **Breaking for custom adapters:** `LocalAdapter`
-  gains `getMigrationHistory()` and `recordMigration()`. `Migration` gains a
-  `name` getter (defaults to the class name).
-- **Options that were ignored are now honored:**
-  `DatumErrorRecoveryStrategy.backoffStrategy` (a retryable failure is
-  retried by a scheduled sync after the delay),
-  `DatumSyncOptions.includeDeletes`, `resolveConflicts`, `overrideBatchSize`.
-- **Behavior change:** `forceFullSync` now really pulls everything, also on
-  delta/cursor adapters (it used to skip only the "nothing changed" check).
-- **Behavior change:** a pulled tombstone for a row the device never had is
-  not stored.
-- Fix: `delete(softDelete)` and tombstone filtering assumed camelCase map
-  keys; entities with snake_case keys (generated code) stayed un-deleted.
-- A store whose schema version is newer than `DatumConfig.schemaVersion`
-  logs a warning at start-up.
-- **Layering:** `lib/source` follows a dependency rule enforced by
-  `test/architecture_test.dart`. Moved (deep imports only; the barrel is
-  unchanged): the `Datum` facade and `DatumRegistration` to `core/facade`,
-  `DatumSyncRequestStrategy` to `core/sync`, `hash_generator` to
-  `core/utils`, `SyncDirection` next to `DatumSyncOptions`. No file inside
-  `lib` imports the package barrel any more. See `doc/SYNC_ENGINE_AUDIT.md`.
+- Live changes follow the pull rules: late or repeated events are ignored, a conflict with an unsynced edit goes to the resolver. A row a feed cannot place starts a sync (`reason: 'live'`).
+- A delta- or cursor-capable remote is always asked for changes; the "nothing changed" check is only for remotes that re-read everything.
+- `forceFullSync` pulls everything, also on delta and cursor remotes.
+- The `adaptive` cold start runs a normal sync instead of a full re-read.
+- A soft delete syncs as its tombstone; a tombstone for an unknown row is not stored.
+- An expired session pauses sync and resumes on `DatumConfig.authState` (`AuthErrorPolicy.park` keeps the old behaviour).
+- A store newer than `DatumConfig.schemaVersion` is refused when the app versions its schema.
+- A status written again with equal content notifies nobody.
 
+## Added
 
-- A parked operation's `parkedError` holds the `DatumException` message
-  (readable in UI) instead of the full `toString()` dump.
+- State as signals: `statusSignal`, `healthSignal`, `metadataSignal`, `nextSyncTimeSignal` on `DatumManager`; `statusesSignal`, `metricsSignal`, `healthsSignal` on `Datum`. The stream getters are views of them.
+- `package:datum/signals.dart` exports all of `signals_core`; `datum.dart` leaves out the four functions `signals_flutter` replaces.
+- `DatumConfig.signalsDevTools` (default off): the engine removes the `signals_core` observer, which logs every write in debug builds.
+- Device-only fields: `DatumEntityInterface.deviceOnlyFields` (generator: `@DatumField(deviceOnly: true)`), kept locally, never uploaded or compared.
+- `GuardedWriteCapable`: the remote refuses a stale upload; the engine resolves it in the same sync.
+- `DatumWriteContext.idempotencyKey` / `operationIds` inside every remote write.
+- `DatumSyncOperation.baseVersion`.
+- Each `DatumSyncScope` keeps its own pull position.
+- `LiveChangesAppliedEvent` / `onLiveChangesApplied`; `autoSyncUserIds`.
+- `NetworkException.statusCode` and `retryAfter`; `ResyncRequiredException`.
+- `push(expectedVersion:)`; `DatumSyncOptions.reason` and `retype<E>()`.
+- `DatumConfig.syncAfterWriteDelay`: a debounced sync after local writes.
+- `watchPendingOperations`, `watchPendingCount`, `isPending`, `waitUntilSynced`, `cancelSync`, `restore`, `purgeTombstones`, `clearUserData`, `getMigrationHistory`.
+- `MigrationRecord` history; `Migration.name`.
+- The initialization log says per entity type what the remote does with overlapping uploads and how much a pull reads.
+- Local and remote maps may use different key names.
+- `PendingQueueMigrationCapable`: a migration rewrites the queued operations with the rows, so edits made before a schema upgrade upload in the new shape (`InMemoryLocalAdapter` has it).
+- `DeltaSyncCapable.remoteNow()`: when the remote reports its clock, the delta watermark no longer depends on the device clock.
 
+## Fixed
 
-- **Expired sessions pause sync instead of parking writes**
-  (`DatumConfig.authErrorPolicy`, default `AuthErrorPolicy.pauseSync`): an
-  `AuthenticationException` leaves the queue untouched and pauses the
-  manager. The next `true` on `DatumConfig.authState` resumes and re-syncs on
-  its own. `AuthErrorPolicy.park` keeps the old behaviour.
-- `DatumConfig.syncAfterWriteDelay` (opt-in): a local write schedules a
-  debounced sync for its user, so a burst of writes (e.g. paint strokes)
-  uploads in one sync without the app calling `synchronize`.
-- Fix: the default `diff` from the entity mixins compared *local* maps, so
-  update deltas carried local-format values (epoch-ms timestamps) to the
-  remote; Postgres rejected them and the write parked. It now diffs remote
-  maps; the local patch applies each changed key in its local format.
-- Fix: retrying a parked operation (`retryParkedOperations`) sends the full
-  entity instead of replaying the stored delta that may be why it failed.
-- Fix: `Datum.instance.pushAndSync`/`updateAndSync`/`create`/`update`/
-  `createMany`/`updateMany` threw "Cannot use DatumEntityInterface directly"
-  when `T` was inferred as the base interface from a return-type context;
-  they now resolve the manager from the item's runtime type.
+- A failed operation is parked, never dropped; a retried parked operation sends the full entity.
+- Live changes: an older state arriving with a newer one rolled the row back; a repeat in one batch was counted twice; a late copy of a resolved row queued a stale upload.
+- A debounced after-write sync ran a second, empty cycle when the first sync outlasted the delay.
+- Timestamps compared as text or in microseconds: echoes saved twice, a conflict on every pull, echoes counted as downloaded bytes.
+- A lost acknowledgement no longer makes the device's own upload look like another device's change.
+- A held-back entity's later operation could overtake it inside a batch.
+- An edit queued as a delta could be uploaded as a full row inside a bulk update.
+- `backoffStrategy`, `includeDeletes`, `resolveConflicts` and `overrideBatchSize` were ignored.
+- Soft deletes and tombstone filtering assumed camelCase keys.
+- The default `diff` sent local-format values to the remote.
+- `stopAutoSync()` during a sync, `dispose()` during a sync, and the echo cache growing without bound.
+- `Datum.instance.pushAndSync` and friends with `T` inferred as the base interface.
+- Initialization log: the initial user printed as a closure, totals of the first entity type only, wrong tree marks.
 
+## Performance
 
-- ⚡ Watch streams coalesce change bursts (`rereadingWatch`, exported): a
-  500-write burst re-reads 2× instead of 500× (~16× faster). `watchById`
-  ignores other entities; Hive `watchAll` ignores other users.
-- ⚡ Writes no longer spawn an isolate per item to measure payload size
-  (`push` ~1.8× faster).
-- ⚡ SQLite: indexes on `userId` and `pending_ops(user_id)`; pending ops are
-  returned in insertion order and keep their position when retried.
-- ⚡ In-memory `query`/`watchCount` filter before copying; query sorting
-  serializes each entity once instead of per comparison. SQLite
-  `watchCount` uses `COUNT(*)`, `watchFirst` uses `LIMIT 1`.
-- ⚡ Pull applies each remote batch's non-conflicting writes via
-  `createAll`/`updateAll`; SQLite runs them in one transaction (joining an
-  open one), so a pull commits once per batch instead of once per row.
-- ⚡ Sync loads the pending queue once for the pre-check and start snapshot,
-  and a push-only cycle with an empty queue returns immediately (no metadata
-  round-trips, no rehash) — `Datum.synchronize`'s push pass is ~free.
-- ⚡ The end-of-cycle content rehash runs on a background isolate for stores
-  of 500+ entities (inline on web). Dropped the unused `compute` dependency.
-- ⚡ datum_hive: the pending queue is keyed per operation (O(1) add/remove,
-  retries keep their position); the legacy `<box>_pending_ops` lists are
-  migrated on open. Isolated `readByIds` issues its reads concurrently.
-- ⚡ `Datum.synchronize` runs ONE cycle per manager (registration order)
-  instead of a push-only then a pull-only cycle each: half the metadata
-  round-trips and rehashes, and remaining pending ops are no longer counted
-  twice in the aggregate result.
-- Pure Dart: datum's own tests no longer need `flutter_test` (`dart test`
-  works); new `benchmark/` suites run JIT and AOT via `tool/bench.sh`.
-- Fix: `stopAutoSync()` during an in-flight auto-sync now ends the schedule
-  (the running cycle used to reschedule itself forever), and `pauseSync()`
-  mid-sync no longer forgets the user or restores a stuck `syncing` status on
-  `resumeSync()`; resumed auto-sync keeps its custom interval.
-- Fix (data loss): an operation that fails permanently (non-retryable error
-  such as HTTP 401/403, or out of retries) is now **parked** instead of
-  deleted from the queue. It keeps its `parkedError`; sync skips it and
-  later operations for the same entity, while other entities keep syncing.
-  New `DatumManager.getParkedOperations`, `retryParkedOperations` (e.g.
-  after re-auth) and `discardParkedOperations`.
-- Fixes found by the new local × remote conformance matrix
-  (`runSyncConformanceMatrix` in datum_test; in-memory, SQLite and Hive
-  locals × in-memory, HTTP-delta and HTTP-cursor remotes):
-  - A held-back entity's later op can no longer overtake it inside a batch
-    (a batched delete used to be followed by a replayed update that brought
-    the entity back).
-  - Pulls skip entities whose local ops are still queued: no extra conflict
-    push per pull (the queue used to grow every cycle), and a locally
-    hard-deleted entity is no longer re-created by the pull.
-  - `takeRemote` conflict resolution drops the losing local ops, so they no
-    longer push the local value over the winner.
-  - **Behavior change:** a soft delete syncs as its tombstone (an update with
-    `isDeleted: true`), so other devices see it; hard deletes still send a
-    remote `DELETE`.
-  - The delta-pull watermark is taken when the pull starts, never from rows'
-    `modifiedAt`, so a writer with a fast clock can't hide rows written later.
-    `DeltaSyncCapable` backends should filter on their own received-at time
-    (`LocalSyncServer` now does).
-- `HiveLocalAdapter.initialize()` is idempotent.
-- Fix: conflict detection and `LastWriteWinsResolver` compare `modifiedAt`
-  as instants (`isAtSameMomentAs`). With `==`, the same moment as a local and
-  a UTC `DateTime` (e.g. written locally, read back from Postgres) counted as
-  a conflict on every pulled row.
-- Fix (memory): the local-write echo cache was only expired when an external
-  change arrived, so with adapters that emit none it grew by one entry per
-  write forever. Writes now sweep it at most once per `changeCacheDuration`.
-- Fix: `DatumManager.dispose()` cancels and waits for an in-flight sync (the
-  push stops before its next operation) before closing the adapters, so no
-  cycle touches the network or a closed database afterwards. `Datum.dispose()`
-  stops connectivity-triggered syncs before disposing its managers.
-- Hand-written entities no longer need `datum_generator`: `diff` defaults to
-  a deep comparison of `toDatumMap()` outputs, and `props` (equality and
-  `hashCode`) to the whole `toDatumMap()`, so every field takes part instead
-  of only the sync metadata. Generated entities keep their own overrides.
-- Internals reworked to cognitive complexity ≤ 15 per function (sync engine,
-  manager, relation loader, cascade delete, query matcher/SQL, generator);
-  run `tool/complexity.sh` locally.
-- `DatumManager.push`: `userId` is optional and defaults to `item.userId`.
-- **Breaking:** `watchById(id, {userId, includeDeleted})` on `DatumManager`
-  and `Datum` — `userId` is now named.
+- A pull reads the pending queue once, not once per batch of rows; the in-memory store queues and dequeues in constant time.
+- Watch streams coalesce bursts; no isolate per write; one pending-queue load per sync; bulk writes for pulled batches; rehash on a background isolate; one cycle per manager in `Datum.synchronize`.
+- Numbers: `benchmark/README.md`.
 
 # 1.1.0
 

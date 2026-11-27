@@ -33,8 +33,7 @@ class TestConnectivityChecker implements DatumConnectivityChecker {
 typedef FailEntityWrites =
     void Function(String entityId, {required int status, int times});
 
-/// Opens a NEW adapter instance over the same persistent storage as
-/// [crashed] (whose manager — and so the adapter itself — was already
+/// Opens a new adapter over the same persistent storage as [crashed] (already
 /// disposed), modelling an app restart after a crash.
 typedef ReopenLocal =
     Future<LocalAdapter<ConformanceEntity>> Function(
@@ -51,12 +50,8 @@ const _u1 = 'u1';
 
 
 /// Runs the Datum **sync-stack conformance suite**: the full engine behavior
-/// matrix — push/pull/both directions, op ordering and collapse, retryable
-/// and permanent (parked) failures, crash/ack-loss recovery, batch fallback,
-/// conflict resolution across two devices (incl. clock skew), soft-delete
-/// propagation, user isolation and switching, large queues, watch streams,
-/// concurrent sync calls, the metadata skip fast path and incremental pulls —
-/// over ANY local/remote adapter pair.
+/// matrix (directions, ordering, failures, crash recovery, conflicts,
+/// deletes, user switching, incremental pulls) over any adapter pair.
 ///
 /// Contract:
 /// - [createLocal]/[createRemote] return fresh, initialized adapters. Within
@@ -68,16 +63,13 @@ const _u1 = 'u1';
 /// - [resetBackend] wipes the shared remote backend; it runs before every
 ///   test so tests are independent.
 /// - [reopenLocal] (optional) reopens a crashed local's persistent storage;
-///   crash tests are skipped without it. Tests that only need an ack-loss
-///   replay still run, without the restart.
+///   crash tests are skipped without it.
 /// - [failEntityWrites] (optional) injects per-entity backend failures;
 ///   failure-path tests are skipped without it.
 /// - [remotePullsByTimestamp]: the remote pulls incrementally by a
-///   `modifiedSince` watermark (DeltaSyncCapable without a cursor feed);
-///   skips the clock-skew cases that path is known to fail.
-/// - [remoteGuardsWrites]: the remote is [GuardedWriteCapable]. Conflicts
-///   then show at upload whatever the sync direction, and the tests that
-///   describe "the last upload wins" expect the first one to.
+///   `modifiedSince` watermark; skips the clock-skew cases that path fails.
+/// - [remoteGuardsWrites]: the remote is [GuardedWriteCapable], so the first
+///   of two conflicting uploads wins.
 ///
 /// [runSyncConformanceMatrix] wires this suite over every bundled remote.
 void runSyncStackConformanceTests({
@@ -147,9 +139,8 @@ class _Stack {
   final FailEntityWrites? failEntityWrites;
   final bool timestampPulls;
 
-  /// The remote refuses an edit of a row that changed since the edit started
-  /// (see [GuardedWriteCapable]): conflicts then show at upload, whatever the
-  /// sync direction, and edits are sent one by one.
+  /// The remote is [GuardedWriteCapable]: it refuses an edit of a row that
+  /// changed since the edit started, so conflicts show at upload.
   final bool guardsWrites;
 
   final managers = <DatumManager<ConformanceEntity>>[];
@@ -1357,10 +1348,8 @@ void _conflictTests(_Stack s) {
     }
     await Future<void>.delayed(Duration.zero);
 
-    // Guarded: the second device, still holding its edits, met the first
-    // one's and its resolver gave way. Unguarded: the first device has
-    // nothing unsynced and sees a higher version, an ordinary update (only
-    // vector clocks could tell it otherwise).
+    // Guarded: the second device's resolver gave way to the first one's edit.
+    // Unguarded: the first device takes the higher version as an update.
     final winner = s.guardsWrites ? 'first' : 'second, twice';
     expect(await _converge([first, second], 'x'), winner);
     expect((await s.remoteRow('x'))?.name, winner);
@@ -1429,17 +1418,14 @@ void _conflictTests(_Stack s) {
   }
 }
 
-/// The policies the conflict matrix runs under. Every device follows the
-/// same policy, seen from its own side: where one device's resolver keeps
-/// its own edits, the others accept them. (Devices whose resolvers disagree
-/// about who wins push a row back and forth forever; no engine can settle
-/// that for them.) The observer never edits anything.
+/// A policy the conflict matrix runs under. Every device follows the same
+/// policy, seen from its own side; the observer never edits anything.
 typedef _Policy = ({
   String label,
   DatumConflictResolver<ConformanceEntity> Function() device,
   DatumConflictResolver<ConformanceEntity> Function() author,
   DatumConflictResolver<ConformanceEntity> Function() observer,
-  // What the eight rows changed on BOTH sides must end as, in matrix order;
+  // What the ten rows changed on BOTH sides must end as, in matrix order;
   // null = must only be the same everywhere.
   List<String?> pullFirst,
   List<String?> pushFirst,
@@ -1470,7 +1456,7 @@ MergeResolver<ConformanceEntity> _merging() => MergeResolver<ConformanceEntity>(
 // Rows changed on both sides, in this order: both created it; both edited
 // once; both edited twice; local once vs remote twice; local twice vs remote
 // once; local edit vs remote delete; local delete vs remote edit; both
-// deleted.
+// deleted; local twice vs remote delete; local delete vs remote twice.
 final _policies = <_Policy>[
   (
     label: 'last write wins everywhere',
@@ -1478,36 +1464,36 @@ final _policies = <_Policy>[
     author: LastWriteWinsResolver<ConformanceEntity>.new,
     observer: LastWriteWinsResolver<ConformanceEntity>.new,
     // The higher version, then the later write (deletes are the latest).
-    pullFirst: ['l1', 'l1', 'l2', 'r2', 'l2', _deleted, _deleted, _deleted],
-    pushFirst: ['l1', 'l1', 'l2', 'r2', 'l2', _deleted, _deleted, _deleted],
+    pullFirst: ['l1', 'l1', 'l2', 'r2', 'l2', _deleted, _deleted, _deleted, 'l2', 'r2'],
+    // Pushed before looking, two edits land on a deleted row as a patch of
+    // the fields they changed: the row stays deleted.
+    pushFirst: ['l1', 'l1', 'l2', 'r2', 'l2', _deleted, _deleted, _deleted, _deleted, 'r2'],
   ),
   (
     label: 'this device wins (local priority here, remote priority elsewhere)',
     device: LocalPriorityResolver<ConformanceEntity>.new,
     author: RemotePriorityResolver<ConformanceEntity>.new,
     observer: RemotePriorityResolver<ConformanceEntity>.new,
-    pullFirst: ['l1', 'l1', 'l2', 'l1', 'l2', 'l1', _deleted, _deleted],
-    pushFirst: ['l1', 'l1', 'l2', 'l1', 'l2', 'l1', _deleted, _deleted],
+    pullFirst: ['l1', 'l1', 'l2', 'l1', 'l2', 'l1', _deleted, _deleted, 'l2', _deleted],
+    pushFirst: ['l1', 'l1', 'l2', 'l1', 'l2', 'l1', _deleted, _deleted, 'l2', _deleted],
   ),
   (
     label: 'the other device wins (remote priority here, local priority there)',
     device: RemotePriorityResolver<ConformanceEntity>.new,
     author: LocalPriorityResolver<ConformanceEntity>.new,
     observer: RemotePriorityResolver<ConformanceEntity>.new,
-    pullFirst: ['r1', 'r1', 'r2', 'r2', 'r1', _deleted, 'r1', _deleted],
-    // Uploaded before looking, this device's two edits make a newer version
-    // than the other device's one: that device, which has nothing unsynced,
-    // takes it as an ordinary update. Pull first (the default) or vector
-    // clocks let its resolver decide instead.
-    pushFirst: ['r1', 'r1', 'r2', 'r2', null, _deleted, 'r1', _deleted],
+    pullFirst: ['r1', 'r1', 'r2', 'r2', 'r1', _deleted, 'r1', _deleted, _deleted, 'r2'],
+    // Uploaded before looking, this device's two edits make a newer version,
+    // which the other device takes as an ordinary update.
+    pushFirst: ['r1', 'r1', 'r2', 'r2', null, _deleted, 'r1', _deleted, null, 'r2'],
   ),
   (
     label: 'merge everywhere',
     device: _merging,
     author: _merging,
     observer: _merging,
-    pullFirst: [null, null, null, null, null, null, null, _deleted],
-    pushFirst: [null, null, null, null, null, null, null, _deleted],
+    pullFirst: [null, null, null, null, null, null, null, _deleted, null, null],
+    pushFirst: [null, null, null, null, null, null, null, _deleted, null, null],
   ),
 ];
 
@@ -1526,16 +1512,16 @@ List<_Case> _matrixCases(List<String?> both) => [
   (id: 'local-edit-remote-delete', remote: [null], local: ['l1'], winner: both[5]),
   (id: 'local-delete-remote-edit', remote: ['r1'], local: [null], winner: both[6]),
   (id: 'both-delete', remote: [null], local: [null], winner: both[7]),
+  (id: 'local-twice-remote-delete', remote: [null], local: ['l1', 'l2'], winner: both[8]),
+  (id: 'local-delete-remote-twice', remote: ['r1', 'r2'], local: [null], winner: both[9]),
 ];
 
 /// The one row nobody has at the start: each side creates it.
 const _bothCreate = 'both-create';
 
 /// Every combination of "untouched / edited once / edited twice / deleted"
-/// on the two sides that follows a different rule, for every resolver policy
-/// and both sync directions. For each row: all replicas and the server end
-/// the same, the documented side wins, a conflict is reported only when both
-/// sides changed, and nothing keeps being rewritten afterwards.
+/// on the two sides, for every resolver policy and both sync directions.
+/// Each row must end the same everywhere, with the documented winner.
 // Scenarios: sync.conflict.matrix (packages/datum/doc/SYNC_SCENARIOS.md)
 void _conflictMatrixTests(_Stack s) {
   for (final policy in _policies) {
@@ -1563,9 +1549,8 @@ Future<void> _runConflictMatrix(_Stack s, _Policy policy, SyncDirection directio
     addTearDown(sub.cancel);
   }
 
-  // Edits carry rising timestamps from an hour ago, so a later edit is the
-  // later write and a delete (stamped now) is later than any edit. The other
-  // device's changes are uploaded; this device's are not.
+  // Rising timestamps from an hour ago: a later edit is the later write, and
+  // a delete (stamped now) is later than any edit.
   var at = DateTime.now().subtract(const Duration(hours: 1));
   DateTime next() => at = at.add(const Duration(seconds: 1));
   for (final c in cases) {
@@ -1600,7 +1585,17 @@ Future<void> _runConflictMatrix(_Stack s, _Policy policy, SyncDirection directio
   if (seesFirst) {
     expect(
       conflicts['device'],
-      containsAll([_bothCreate, 'both-edit', 'both-edit-twice', 'local-edit-remote-twice', 'local-twice-remote-edit', 'local-edit-remote-delete', 'local-delete-remote-edit']),
+      containsAll([
+        _bothCreate,
+        'both-edit',
+        'both-edit-twice',
+        'local-edit-remote-twice',
+        'local-twice-remote-edit',
+        'local-edit-remote-delete',
+        'local-delete-remote-edit',
+        'local-twice-remote-delete',
+        'local-delete-remote-twice',
+      ]),
       reason: 'an unsynced change against a changed row is reported before anything is overwritten',
     );
   }

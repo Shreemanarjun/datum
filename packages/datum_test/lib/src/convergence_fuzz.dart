@@ -43,6 +43,8 @@ void runConvergenceFuzzTests({
   int seed = 42,
   int opsPerRound = 4,
   bool useCursorFeed = false,
+  DatumConflictResolver<ConformanceEntity> Function() resolver = LastWriteWinsResolver<ConformanceEntity>.new,
+  SyncDirection direction = SyncDirection.pullThenPush,
 }) {
   group('$name convergence fuzz', () {
     for (final scenarioSeed in [seed, seed + 1_000_003, seed + 2_000_003]) {
@@ -56,6 +58,8 @@ void runConvergenceFuzzTests({
             opsPerRound: opsPerRound,
             seed: scenarioSeed,
             useCursorFeed: useCursorFeed,
+            resolver: resolver,
+            direction: direction,
           );
           await scenario.run();
         },
@@ -88,7 +92,13 @@ class _ConvergenceScenario {
     required this.opsPerRound,
     required this.seed,
     required this.useCursorFeed,
+    required this.resolver,
+    required this.direction,
   }) : random = math.Random(seed);
+
+  /// Every device's conflict policy and sync direction.
+  final DatumConflictResolver<ConformanceEntity> Function() resolver;
+  final SyncDirection direction;
 
   /// Pull mode: cursor feed (incremental) vs full pulls. See [_bootDevice].
   final bool useCursorFeed;
@@ -196,7 +206,8 @@ class _ConvergenceScenario {
         enableLogging: false,
         enableDeltaSync: useCursorFeed,
         deleteBehavior: DeleteBehavior.softDelete,
-        defaultConflictResolver: LastWriteWinsResolver<ConformanceEntity>(),
+        defaultConflictResolver: resolver(),
+        defaultSyncDirection: direction,
       ),
     );
     await manager.initialize();

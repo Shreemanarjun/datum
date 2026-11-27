@@ -187,9 +187,8 @@ void main() {
   });
 
   test('with vector clocks, an edit overwritten by a device that edited more often is still a conflict, not an update', () async {
-    // The one case version numbers cannot settle: both edits are already
-    // uploaded (push first, so nobody looked before writing) and the second
-    // uploader made two edits, so its row simply has the higher version.
+    // The one case version numbers cannot settle: both edits are uploaded
+    // (push first) and the second uploader's two edits give the higher version.
     const pushFirst = DatumSyncOptions<CollabNote>(direction: SyncDirection.pushThenPull);
     final remote = MockRemoteAdapter<CollabNote>(fromJson: CollabNote.fromMap);
     final deviceA = _device('device-a', remote);

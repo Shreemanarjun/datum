@@ -8,6 +8,32 @@ right now, so a reference may have moved by a few lines.
 
 Priority = impact × (1/effort). **B** = breaking, **NB** = non-breaking.
 
+## Status, 2026-11-27
+
+The items below are kept as written. What became of each:
+
+| # | Item | Status |
+|---|---|---|
+| 1 | Non-retryable error drops queued writes | Done. A failed operation is parked, never deleted; a 401 pauses sync until sign-in (`AuthErrorPolicy`, `DatumConfig.authState`); parked operations can be listed, retried or discarded. Sync-stack suite: "401 pauses", "403 parks", parked state survives a crash. |
+| 2 | `AuthError` in the typed error model | Done. `AuthError(needsSignIn:)`, `NetworkError.statusCode` / `NetworkException.statusCode`. `test/unit/type_safety_test.dart`. |
+| 3 | Idempotency key on remote writes | Done. `DatumWriteContext.idempotencyKey` / `operationIds` inside every remote write, the same key when a write is sent again. `HttpRemoteAdapter` sends it, `LocalSyncServer` applies a known key once. `test/unit/write_context_test.dart`, "a write whose answer is lost ..." in `local_server_integration_test.dart`. |
+| 4 | Hive crash recovery | Done (`datum_hive/test/hive_sync_matrix_test.dart`). |
+| 5 | Chaos on file-backed adapters | Done (Hive and SQLite matrix tests). |
+| 6 | Schema upgrade with pending operations | Done. A versioned migration rewrites the queued operations with the rows on adapters with `PendingQueueMigrationCapable` (in-memory, Hive, SQLite): a queued delta becomes the full migrated row, a failed migration restores the queue. Migration conformance suite: "operations queued before an app update ...", "a failed migration leaves the rows and the queued operations ...". |
+| 7 | Auth expiry mid-sync | Done (see 1). |
+| 8 | Long offline, large queue | Done. 20,000 queued operations on 5,000 rows upload in one sync, each once and in order (`runLargeQueueConformanceTests`: in-memory, Hive files, SQLite file). It found three faults, all fixed: a delta edit folded into a bulk full-row update, the queue re-read for every pulled batch, linear queue writes in the in-memory store. |
+| 9 | 50,000 rows, memory | Done. `sqlite_scale_benchmark.dart`, `hive_scale_benchmark.dart` (time and resident memory, "50,000 rows" in `benchmark/README.md`) and a memory ceiling test per store. |
+| 10 | Clock skew with last write wins | Decided. Edits made one after the other are ordered by version whatever the clocks say; device clocks only decide two edits made from the same version at the same time. Apps that must not depend on clocks use `RemotePriorityResolver` or vector clocks. Sync-stack suite: "an edit made after seeing another one wins whatever the clocks say", "a clock 10 minutes fast". No hybrid logical clock. |
+| 11 | Watermark from the device clock | Done. `DeltaSyncCapable.remoteNow()`: the watermark is the remote's clock when it reports one (`HttpRemoteAdapter` does; `LocalSyncServer.clockOffset`). A remote that does not is given the device clock, as before. `test/integration/delta_sync_integration_test.dart`: "a server clock 20 minutes behind / ahead of the device ...". |
+| 12 | Partial batch failure | Done. A bulk call that fails is sent again row by row; the rows that pass leave the queue, the one that fails is retried or parked. `test/unit/sync_engine_correctness_test.dart` ("a bulk create/update with one row ..."), sync-stack suite for deletes. Per-row results from `createAll` were not needed. |
+| 14 | Realtime over a real socket, with faults | Done. `LocalSyncServer` has a change feed (server-sent events) with fault knobs, `HttpRemoteAdapter(liveChanges: true)` reads it. `test/integration/live_changes_over_http_test.dart` (14 tests). It found three engine faults in the live path, all fixed. |
+| 16 | Erased generic on `DatumSyncOptions` | Decided: kept. `Datum.synchronize` hands one options object to managers of different entity types, so the manager takes the erased type and re-types it (`DatumSyncOptions.retype`). |
+| 19 | `DatumSyncScope` next to `options.query` | Decided: kept. The manager turns `options.query` into a scope before the engine sees it, so there is one code path, and each scope has its own pull state. |
+| 20 | Adapter-author boilerplate | Not done: a redesign of `LocalAdapter` (queue, metadata and history behind one store contract) for a major release. The conformance suites pin today's semantics for every adapter. |
+| 21 | Asymmetric change streams | Decided: kept. A null `changeStream` is how the engine knows a remote has no feed. |
+| 22 | No warning without a delta mixin | Done. The initialization log says per entity type how much a pull reads, and why. |
+
+
 ---
 
 ## P0: data loss / correctness under real conditions

@@ -1,10 +1,7 @@
 import 'package:datum/datum.dart';
 
-/// The shared store behind every [InMemoryRemoteAdapter] built over it — the
-/// in-process stand-in for a backend that several devices talk to.
-///
-/// Rows are stored as serialized maps (never live entity objects), so two
-/// adapters over one backend never alias each other's instances.
+/// The shared store behind every [InMemoryRemoteAdapter] built over it: an
+/// in-process stand-in for a backend. Rows are stored as serialized maps.
 class InMemoryRemoteBackend {
   /// rows[userId][entityId] = remote map.
   final Map<String, Map<String, Map<String, dynamic>>> rows = {};
@@ -14,11 +11,9 @@ class InMemoryRemoteBackend {
 
   final Map<String, ({int status, int times})> _faults = {};
 
-  /// Makes the next [times] writes (create/update/patch/delete) touching
-  /// [entityId] fail with an HTTP-like [status], mapped onto Datum's exception
-  /// taxonomy exactly like [HttpRemoteAdapter]: 404 → not found, 409 →
-  /// conflict, 5xx → retryable network error, anything else → non-retryable.
-  /// `times <= 0` disarms the fault.
+  /// Makes the next [times] writes touching [entityId] fail with an HTTP-like
+  /// [status], mapped like [HttpRemoteAdapter] does (404 not found, 409
+  /// conflict, 5xx retryable, else non-retryable). `times <= 0` disarms it.
   void failWrites(String entityId, {int status = 500, int times = 1}) {
     if (times <= 0) {
       _faults.remove(entityId);
@@ -54,10 +49,9 @@ class InMemoryRemoteBackend {
   }
 }
 
-/// A [RemoteAdapter] over an [InMemoryRemoteBackend]: full pulls only (no
-/// delta/cursor capability), strict update/patch/delete (missing rows throw
-/// [EntityNotFoundException], like a real REST backend's 404), and
-/// create-as-upsert (an idempotent retry of a create never duplicates).
+/// A [RemoteAdapter] over an [InMemoryRemoteBackend]: full pulls only,
+/// update/patch/delete of a missing row throw [EntityNotFoundException], and
+/// create is an upsert.
 class InMemoryRemoteAdapter<T extends DatumEntityInterface>
     extends RemoteAdapter<T> {
   InMemoryRemoteAdapter({required this.backend, required this.fromMap});
@@ -171,9 +165,8 @@ class InMemoryRemoteAdapter<T extends DatumEntityInterface>
   Future<bool> isConnected() async => true;
 }
 
-/// An [InMemoryRemoteAdapter] that refuses an edit of a row that has moved
-/// past the version the edit started from (see [GuardedWriteCapable]): the
-/// in-process stand-in for a backend with `UPDATE ... WHERE version <= :base`.
+/// An [InMemoryRemoteAdapter] that is [GuardedWriteCapable]: it refuses an
+/// edit of a row that has moved past the version the edit started from.
 class GuardedInMemoryRemoteAdapter<T extends DatumEntityInterface>
     extends InMemoryRemoteAdapter<T>
     with GuardedWriteCapable<T> {

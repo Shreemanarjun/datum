@@ -3,10 +3,8 @@ import 'package:datum/source/core/models/datum_entity.dart';
 import 'package:datum/source/core/query/datum_query.dart';
 
 /// What a relation needs to load its target: the read side of a manager.
-///
-/// Implemented by `DatumManager`. It is declared in the model layer so that
-/// entity models (and the relation objects they hold) never import the
-/// manager layer.
+/// Declared in the model layer so entity models never import the manager
+/// layer; implemented by `DatumManager`.
 abstract interface class RelatedSource<T extends DatumEntityInterface> {
   Future<T?> read(String id, {String? userId});
 

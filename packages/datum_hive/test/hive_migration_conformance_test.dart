@@ -25,10 +25,10 @@ void main() {
     await dir.delete(recursive: true);
   });
 
-  Future<HiveLocalAdapter<ConformanceEntity>> open() async {
+  Future<HiveLocalAdapter<ConformanceEntity>> open([ConformanceEntity Function(Map<String, dynamic> map) fromMap = ConformanceEntity.fromMap]) async {
     final adapter = HiveLocalAdapter<ConformanceEntity>(
       entityBoxName: boxName,
-      fromMap: ConformanceEntity.fromMap,
+      fromMap: fromMap,
     );
     await adapter.initialize();
     return adapter;
@@ -42,5 +42,6 @@ void main() {
       return open();
     },
     reopenLocal: open,
+    upgradeLocal: open,
   );
 }

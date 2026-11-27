@@ -122,6 +122,7 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
   final Set<String> _authPausedUserIds = {};
   StreamSubscription<bool>? _authStateSubscription;
   final Map<String, Timer> _syncAfterWriteTimers = {};
+  final Map<String, Timer> _liveSyncTimers = {};
   final Map<String, Timer> _backoffRetryTimers = {};
 
   /// Each paused user's auto-sync interval, so resume keeps custom intervals.
@@ -146,10 +147,8 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
   // Internal state management
   final Map<String, Timer> _autoSyncTimers = {};
 
-  /// Users with auto-sync ON, with the run's token and interval. A timer
-  /// removes itself while its sync is in flight, so this — not
-  /// [_autoSyncTimers] — is the source of truth: a stop/restart during that
-  /// window invalidates the token, and the in-flight run does not reschedule.
+  /// Users with auto-sync on, with the run's token and interval. The source
+  /// of truth, not [_autoSyncTimers]: a timer is absent while its sync runs.
   final Map<String, ({int token, Duration interval})> _autoSyncRuns = {};
   int _autoSyncTokens = 0;
 
@@ -212,18 +211,18 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
   }
 
   late final StreamController<DatumSyncEvent<T>> _eventController;
-  // The manager's state lives in signals; the stream getters below are
-  // views of them for callers that consume streams.
-  final _status = signal(DatumSyncStatusSnapshot.initial(''));
-  final _metadata = signal<DatumSyncMetadata?>(null);
-  final _nextSyncTime = signal<DateTime?>(null);
+  // State lives in signals; the stream getters below are views of them.
+  // Named after the entity type, for the signals DevTools.
+  final _status = signal<DatumSyncStatusSnapshot>(DatumSyncStatusSnapshot.initial(''), options: SignalOptions(name: 'datum.$T.status'));
+  final _metadata = signal<DatumSyncMetadata?>(null, options: SignalOptions(name: 'datum.$T.metadata'));
+  final _nextSyncTime = signal<DateTime?>(null, options: SignalOptions(name: 'datum.$T.nextSyncTime'));
 
   /// The sync status as a signal: read `.value` inside an effect, a computed
   /// or a signals-aware widget to follow it.
   ReadonlySignal<DatumSyncStatusSnapshot> get statusSignal => _status;
 
   /// The health of this manager, derived from [statusSignal].
-  late final ReadonlySignal<DatumHealth> healthSignal = computed(() => _status.value.health);
+  late final ReadonlySignal<DatumHealth> healthSignal = computed(() => _status.value.health, options: ComputedOptions(name: 'datum.$T.health'));
 
   /// The sync metadata written by the last completed cycle; null before the
   /// first one.
@@ -385,6 +384,7 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
   Future<void> initialize() async {
     if (_initialized) return;
     ensureNotDisposed();
+    config.applySignalsDevTools();
 
     await localAdapter.initialize();
     await _runSchemaMigrations();
@@ -416,10 +416,8 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     try {
       final stored = await localAdapter.getStoredSchemaVersion();
       if (stored > config.schemaVersion) {
-        // A store written by a newer app version: older code may misread and
-        // then rewrite rows it does not understand. Refused when this app
-        // versions its schema through Datum; an app that never set a version
-        // (0, no migrations) only gets the warning.
+        // Older code may misread and rewrite rows of a newer store. Refused
+        // when this app versions its schema through Datum, else only warned.
         final message = 'The local store is at schema v$stored, newer than this app (v${config.schemaVersion}). Update the app.';
         if (config.schemaVersion > 0 || config.migrations.isNotEmpty) {
           throw MigrationException(message: message, code: DatumExceptionCode.schemaMismatch);
@@ -572,15 +570,30 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
   }
 
   /// Handles changes originating from outside the manager's direct control.
-  Future<void> _handleExternalChange(
+  /// Batches of external changes are handled one after the other, so the
+  /// older of two states is never saved last.
+  Future<void> _externalChanges = Future.value();
+
+  Future<void> _handleExternalChange(List<DatumChangeDetail<T>> changes, DataSource source) => _externalChanges = _externalChanges
+      .then((_) => isDisposed ? null : _handleExternalBatch(_latestPerEntity(changes), source))
+      .catchError((Object e, StackTrace stack) => _logger.error('Failed to process external changes from $source: $e', stack));
+
+  /// One change per row: the highest version stays; of equal ones (or when a
+  /// change carries no row), the one that came last.
+  List<DatumChangeDetail<T>> _latestPerEntity(List<DatumChangeDetail<T>> changes) {
+    final latest = <String, DatumChangeDetail<T>>{};
+    for (final change in changes) {
+      final kept = latest[change.entityId]?.data;
+      final isOlder = kept != null && change.data != null && change.data!.version < kept.version;
+      if (!isOlder) latest[change.entityId] = change;
+    }
+    return latest.values.toList();
+  }
+
+  Future<void> _handleExternalBatch(
     List<DatumChangeDetail<T>> changes,
     DataSource source,
   ) async {
-    // No disposed guard: dispose() cancels the change subscriptions and
-    // debounce timers synchronously, so delivery after disposal is
-    // impossible — and if a refactor ever made it possible, the closed
-    // controllers downstream would throw loudly rather than drop silently.
-
     // 1. Clean up the cache to remove old entries.
     _cleanupChangeCache();
 
@@ -641,9 +654,7 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     await _countLiveBytes(received);
   }
 
-  /// Bytes received over the live feed belong to the running totals too: on
-  /// a device that gets most of its data live, the totals of sync cycles
-  /// alone say next to nothing.
+  /// Adds bytes received over the live feed to the running totals.
   Future<void> _countLiveBytes(Map<String, int> received) async {
     for (final MapEntry(key: userId, value: bytes) in received.entries) {
       final last = await localAdapter.getLastSyncResult(userId);
@@ -653,11 +664,9 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
   }
 
   /// Screens changes from the remote feed by the rules of a pull (see
-  /// `DatumSyncEngine.screenRemoteChanges`): a feed delivers whatever another
-  /// device wrote, in any order and more than once, and saving it blindly
-  /// rolled rows back and overwrote unsynced local edits. Returns the changes
-  /// to save as they are (deletes pass through) and the ones a conflict
-  /// resolver has already taken into the local store.
+  /// `DatumSyncEngine.screenRemoteChanges`). Returns the changes to save as
+  /// they are (deletes pass through) and the ones a conflict resolver has
+  /// already taken into the local store.
   Future<({List<DatumChangeDetail<T>> save, List<DatumChangeDetail<T>> taken})> _screenLiveChanges(List<DatumChangeDetail<T>> changes) async {
     final toSave = Set<T>.identity();
     final resolvedHere = <String>{};
@@ -665,6 +674,8 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     for (final MapEntry(key: userId, value: ofUser) in upserts.groupListsBy((c) => c.userId).entries) {
       final screened = await _syncEngineInstance.screenRemoteChanges(userId, [for (final c in ofUser) c.data!]);
       toSave.addAll(screened.toSave);
+      // A row the feed alone cannot place: the pull of a sync decides it.
+      if (screened.needsPull) _deferSync(_liveSyncTimers, userId, Duration.zero, 'live');
       resolvedHere.addAll([
         for (final event in screened.events)
           if (event is ConflictResolvedEvent<T> && event.resolution.strategy != DatumResolutionStrategy.takeLocal) event.entityId
@@ -683,8 +694,7 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
   Future<int?> _applyExternalChange(DatumChangeDetail<T> change, DataSource source) async {
     final data = change.data;
     if (change.type == DatumOperationType.delete) {
-      // Trust the event and delete directly, without `delete`'s preliminary
-      // read.
+      // Trust the event: delete without `delete`'s preliminary read.
       final deleted = await localAdapter.delete(change.entityId, userId: change.userId);
       _metadataHashCache.invalidate(change.userId);
       if (!deleted) return null;
@@ -723,13 +733,8 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
   /// the dedupe key for external changes and for recognizing the adapter's
   /// echo of this manager's own writes (see [_recordLocalEcho]).
   ///
-  /// A delete is keyed apart from an upsert: a feed that sends the row's last
-  /// state with its delete would otherwise look like a repeat of the upsert
-  /// that came before it, and the delete would be dropped.
-  ///
-  /// The time is keyed as an instant in milliseconds, not as text: the feed
-  /// returns a local write with its timestamp in UTC, which prints
-  /// differently, and local stores keep milliseconds.
+  /// A delete is keyed apart from an upsert of the same state. The time is
+  /// keyed in milliseconds, not as text: a feed may return it in UTC.
   String _changeFingerprint(String entityId, T? data, {bool deleted = false}) {
     final state = data == null ? '' : ':${data.version}:${data.modifiedAt.millisecondsSinceEpoch}';
     return deleted ? '$entityId:deleted$state' : '$entityId$state';
@@ -849,9 +854,8 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     }
   }
 
-  /// What [next] changes in [existing]'s device-only fields (see
-  /// `DatumEntityInterface.deviceOnlyFields`), in local keys; null when
-  /// nothing.
+  /// What [next] changes in [existing]'s device-only fields, in local keys;
+  /// null when nothing.
   Map<String, dynamic>? _deviceOnlyDelta(T next, T existing) {
     final deviceOnly = {...existing.deviceOnlyFields, ...next.deviceOnlyFields};
     if (deviceOnly.isEmpty) return null;
@@ -933,12 +937,8 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
       weakObserver.target?.onUpdateStart(transformed);
     }
 
-    // [delta] is the entity's diff, in remote keys and formats, and goes
-    // upstream. The local store gets the same change in its own keys and
-    // formats: the diff of the local maps, without fields the remote also
-    // has but the entity did not report (e.g. `createdAt`). Saving those
-    // would leave the local row different from the remote one, which the
-    // next pull reports as a conflict.
+    // [delta] is in remote keys and goes upstream. The local store gets the
+    // diff of the local maps, minus remote fields the entity did not report.
     final remoteKeys = transformed.toDatumMap(target: MapTarget.remote).keys.toSet();
     // A row received from the remote carries no device-only fields: the
     // ones stored here stay.
@@ -1522,15 +1522,12 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     return true;
   }
 
-  /// Soft delete: marks [existing] as deleted. The tombstone bumps the version
-  /// like any other write so version-based conflict detection sees it as
-  /// newer than the live row it replaces.
+  /// Soft delete: marks [existing] as deleted. The tombstone bumps the
+  /// version so conflict detection sees it as newer than the live row.
   Future<T> _softDeleteLocally(T existing, String userId) => _setDeletedLocally(existing, userId, deleted: true);
 
-  /// Flips [existing]'s tombstone flag locally. The patch uses the key names
-  /// and timestamp format of the entity's own local map: camelCase by
-  /// contract, but generated entities write snake_case keys and epoch-ms
-  /// times, and a mismatched key would leave the row unchanged.
+  /// Flips [existing]'s tombstone flag locally, using the key names and
+  /// timestamp format of the entity's own local map.
   Future<T> _setDeletedLocally(T existing, String userId, {required bool deleted}) async {
     final map = existing.toDatumMap();
     String key(String camel) {
@@ -1544,9 +1541,8 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
       key('modifiedAt'): map[key('modifiedAt')] is int ? now.millisecondsSinceEpoch : now.toIso8601String(),
       key('version'): existing.version + 1,
     };
-    // Only carry the clock when the entity actually serializes one — adding it
-    // unconditionally wrote a phantom column (which throws on strict
-    // fixed-schema adapters).
+    // Only when the entity serializes a clock: an extra column throws on
+    // fixed-schema adapters.
     final device = deviceId;
     if (device != null && map.containsKey(key('vectorClock'))) {
       delta[key('vectorClock')] = (existing.vectorClock ?? const VectorClock()).increment(device).toMap();
@@ -1570,13 +1566,9 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     return restored;
   }
 
-  /// Compaction: physically removes [userId]'s soft-deleted rows whose
-  /// deletion is older than [olderThan] and already uploaded (nothing queued
-  /// for them). Returns how many were purged.
-  ///
-  /// A device that stays offline longer than [olderThan] would never learn of
-  /// such a deletion from this device's store, so keep the window longer than
-  /// the longest offline period you support. The remote keeps its tombstones.
+  /// Physically removes [userId]'s soft-deleted rows whose deletion is older
+  /// than [olderThan] and already uploaded. Returns how many were purged.
+  /// Keep [olderThan] longer than the longest offline period you support.
   Future<int> purgeTombstones(String userId, {Duration olderThan = const Duration(days: 30)}) async {
     _ensureInitialized();
     final cutoff = DateTime.now().subtract(olderThan);
@@ -1593,14 +1585,13 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     return stale.length;
   }
 
-  /// Wipes everything stored locally for [userId] — rows, queued operations
-  /// and sync state — e.g. on sign-out from a shared device. Unsent changes
-  /// are lost: check [getPendingCount] first when that matters.
+  /// Wipes everything stored locally for [userId]: rows, queued operations
+  /// and sync state. Unsent changes are lost; check [getPendingCount] first.
   Future<void> clearUserData(String userId) async {
     _ensureInitialized();
     _backoffRetryTimers.remove(userId)?.cancel();
     _syncAfterWriteTimers.remove(userId)?.cancel();
-    await localAdapter.clearUserData(userId);
+    await _queueManager.clear(userId);
     _metadataHashCache.invalidate(userId);
     clearCaches();
   }
@@ -1640,9 +1631,8 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     if (delay != null) _deferSync(_syncAfterWriteTimers, userId, delay, 'after-write', onlyIfPending: true);
   }
 
-  /// Operations that failed retryably stay queued; re-sync after the
-  /// configured backoff ([DatumErrorRecoveryStrategy.backoffStrategy]) for the
-  /// most-retried one, rather than leaving them to the next auto-sync.
+  /// Re-syncs after the configured backoff for the most-retried queued
+  /// operation ([DatumErrorRecoveryStrategy.backoffStrategy]).
   Future<void> _scheduleBackoffRetry(String userId, DatumSyncResult<T> result) async {
     // Disposed during the sync: dispose already cancelled every timer.
     if (isDisposed) return;
@@ -2300,9 +2290,8 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     return typedOptions?.copyWith(direction: resolvedDirection) ?? DatumSyncOptions<T>(direction: resolvedDirection);
   }
 
-  /// Offloads the entire sync to a background isolate. Dependencies are
-  /// passed as values to the top-level [_spawnSyncIsolate] trampoline so the
-  /// isolate closure never captures `this`.
+  /// Runs the entire sync on a background isolate. Dependencies are passed
+  /// as values to [_spawnSyncIsolate] so the closure never captures `this`.
   Future<(DatumSyncResult<T>, List<DatumSyncEvent<T>>)> _runSyncInIsolate(String userId, DatumSyncOptions<T>? options, DatumSyncScope? scope) {
     return _spawnSyncIsolate<T>(
       userId,
@@ -2323,9 +2312,8 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     );
   }
 
-  /// Runs the in-process sync engine, enforcing the configured sync timeout
-  /// (config.syncTimeout / options.timeout) so a hung remote call cannot block
-  /// syncs forever.
+  /// Runs the in-process sync engine under the sync timeout
+  /// (`options.timeout`, else `config.syncTimeout`).
   Future<(DatumSyncResult<T>, List<DatumSyncEvent<T>>)> _runSyncWithTimeout(String userId, DatumSyncOptions<T>? options, DatumSyncScope? scope) async {
     final effectiveTimeout = options?.timeout ?? config.syncTimeout;
     final engineFuture = Future.sync(() => _syncEngineInstance.synchronize(userId, options: options, scope: scope));
@@ -2659,12 +2647,11 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     if (isDisposed) return;
     stopAutoSync();
     await _authStateSubscription?.cancel();
-    for (final timer in [..._syncAfterWriteTimers.values, ..._backoffRetryTimers.values]) {
+    for (final timer in [..._syncAfterWriteTimers.values, ..._backoffRetryTimers.values, ..._liveSyncTimers.values]) {
       timer.cancel();
     }
-    // Closing the streams first marks a running cycle cancelled (it stops
-    // before its next operation); wait for it to unwind before the adapters
-    // close, so nothing touches them or the network after dispose returns.
+    // Closing the streams cancels a running cycle; wait for it to unwind
+    // before the adapters close.
     await super.dispose();
     await _runningSyncs();
     clearCaches();
@@ -2797,10 +2784,9 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
   /// Whether entity [id] still has a change waiting to be uploaded.
   Future<bool> isPending(String id, {required String userId}) async => (await getPendingOperations(userId)).any((op) => op.entityId == id);
 
-  /// Completes once [userId] has nothing left to upload. It only waits —
-  /// call [synchronize] or rely on auto-sync to make progress. Parked
-  /// operations keep it waiting; with [timeout] it then throws Datum's
-  /// [DatumTimeoutException].
+  /// Completes once [userId] has nothing left to upload. It only waits: call
+  /// [synchronize] or rely on auto-sync. Parked operations keep it waiting;
+  /// with [timeout] it then throws [DatumTimeoutException].
   Future<void> waitUntilSynced(String userId, {Duration? timeout}) {
     final synced = watchPendingCount(userId).firstWhere((count) => count == 0);
     if (timeout == null) return synced;
@@ -2810,10 +2796,9 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     );
   }
 
-  /// Interrupts the sync cycle that is running, if any: it stops before its
-  /// next operation and reports a cancelled result. Unsent operations stay
-  /// queued and, unlike [pauseSync], later syncs run normally. Has no effect
-  /// on a cycle running in a background isolate ([DatumConfig.useIsolateSync]).
+  /// Interrupts the running sync cycle, if any: it stops before its next
+  /// operation and reports a cancelled result. Unsent operations stay queued
+  /// and later syncs run normally. No effect on a background-isolate cycle.
   void cancelSync() {
     if (currentStatus.status != DatumSyncStatus.syncing || _status.disposed) return;
     _logger.info('Cancelling the running sync for manager $T.');
@@ -2927,9 +2912,8 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
   void resumeSync() {
     _isSyncPaused = false;
     _authPausedUserIds.clear();
-    // Restore the pre-pause status, or idle. Never `syncing`: a sync that was
-    // in flight at pause time was cancelled by it, and a restored `syncing`
-    // made every later sync skip itself as "already in progress".
+    // Never restore `syncing`: the pause cancelled that sync, and later
+    // syncs would skip themselves as "already in progress".
     final pre = _prePauseStatus;
     final statusToRestore = pre == null || pre == DatumSyncStatus.syncing ? DatumSyncStatus.idle : pre;
     if (!_status.disposed) {

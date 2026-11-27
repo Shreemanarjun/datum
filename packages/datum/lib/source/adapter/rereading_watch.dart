@@ -1,14 +1,8 @@
 import 'dart:async';
 
 /// Emits `read()` initially (unless [includeInitialData] is false) and after
-/// every event on [changes].
-///
-/// Reads are coalesced: change events are batched until the next event-loop
-/// turn, and events arriving while a read is in flight trigger at most ONE
-/// follow-up read, so a burst of N writes (e.g. a pull) costs a few reads
-/// instead of N full re-reads. Stream.multi gives every listener its own
-/// change subscription and initial snapshot; the subscription attaches before
-/// the first read so no write in that window is missed.
+/// every event on [changes]. Reads are coalesced: a burst of events costs at
+/// most one read in flight plus one follow-up.
 Stream<S> rereadingWatch<S>(
   Stream<Object?> changes,
   Future<S> Function() read, {

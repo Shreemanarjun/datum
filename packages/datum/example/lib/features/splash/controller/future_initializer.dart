@@ -172,12 +172,9 @@ Future<void> initializeApp() async {
   _syncWithSession();
 }
 
-/// Keeps the signed-in user in sync around the events that interrupt it:
-/// signing in resumes sync, starts auto-sync and syncs once; signing out
-/// pauses it; coming back to the foreground pulls what was missed while the
-/// app's sockets were suspended. (At app start the persisted session is
-/// covered by `autoStartSync` and the cold-start sync; losing and regaining
-/// the network is handled by Datum itself.)
+/// Keeps the signed-in user in sync: signing in resumes sync, starts
+/// auto-sync and syncs once; signing out pauses it; returning to the
+/// foreground pulls what was missed.
 void _syncWithSession() {
   void syncNow(String userId, String reason) => unawaited(Datum.instance
       .synchronize(userId, options: DatumSyncOptions(reason: reason))

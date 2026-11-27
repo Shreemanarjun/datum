@@ -6,9 +6,8 @@ import 'package:datum_test/datum_test.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'package:test/test.dart';
 
-/// SqliteLocalAdapter over FILE databases through the full sync-stack suite
-/// against every bundled remote, plus chaos. Each device gets its own file;
-/// a "crash" disposes the handle and reopens the same file.
+/// SqliteLocalAdapter over file databases through the full sync-stack suite
+/// and chaos. A "crash" disposes the handle and reopens the same file.
 void main() {
   final tempDir = Directory.systemTemp.createTempSync('datum_sqlite_matrix_');
   final open = <LocalAdapter<ConformanceEntity>, (Database, String)>{};
@@ -74,5 +73,26 @@ void main() {
     name: 'SqliteLocalAdapter (file)',
     createLocal: createLocal,
     destroyLocal: (adapter) async => close(adapter),
+  );
+
+  // Random operations on three devices, on database files: with the
+  // defaults, and with the policy and cycle order furthest from them.
+  runConvergenceFuzzTests(
+    name: 'SqliteLocalAdapter (file)',
+    createLocal: createLocal,
+  );
+  runConvergenceFuzzTests(
+    name: 'SqliteLocalAdapter (file, remote priority, push first)',
+    createLocal: createLocal,
+    resolver: RemotePriorityResolver<ConformanceEntity>.new,
+    direction: SyncDirection.pushThenPull,
+  );
+
+  // The sync of the 20,000 queued operations takes about 9 s on an M1 Pro.
+  runLargeQueueConformanceTests(
+    name: 'SqliteLocalAdapter (file)',
+    createLocal: createLocal,
+    destroyLocal: (adapter) async => close(adapter),
+    syncBudget: const Duration(seconds: 45),
   );
 }

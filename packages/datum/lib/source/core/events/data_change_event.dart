@@ -40,12 +40,8 @@ enum ChangeType {
 
 /// Event fired after a batch of changes received from the remote adapter's
 /// change stream (e.g. a realtime feed) was applied to the local store. The
-/// echo of this device's own writes is not a received change and is not
-/// reported.
-///
-/// No sync cycle runs for these changes, so no `DatumSyncCompletedEvent`
-/// follows: this is how an app learns that live updates arrived, how many,
-/// and how fast.
+/// echo of this device's own writes is not reported. No sync cycle runs for
+/// these changes, so no `DatumSyncCompletedEvent` follows.
 class LiveChangesAppliedEvent<T extends DatumEntityInterface> extends DatumSyncEvent<T> {
   /// Creates a live-changes-applied event.
   LiveChangesAppliedEvent({
@@ -63,8 +59,7 @@ class LiveChangesAppliedEvent<T extends DatumEntityInterface> extends DatumSyncE
   final Duration duration;
 
   /// When the most recent of them was made, by its author's clock
-  /// (`DatumChangeDetail.timestamp`). `timestamp - lastChangedAt` is how long
-  /// the change took to get here, as far as the two devices' clocks agree.
+  /// (`DatumChangeDetail.timestamp`).
   final DateTime? lastChangedAt;
 
   @override

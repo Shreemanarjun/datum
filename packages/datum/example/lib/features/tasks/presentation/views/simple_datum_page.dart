@@ -8,6 +8,7 @@ import 'package:example/features/tasks/presentation/widgets/pull_button.dart';
 import 'package:example/features/tasks/presentation/widgets/sync_button.dart';
 import 'package:example/features/tasks/presentation/widgets/task_dialog.dart';
 import 'package:example/features/tasks/presentation/widgets/task_list.dart';
+import 'package:example/features/tasks/presentation/widgets/task_summary_card.dart';
 import 'package:example/shared/helper/global_helper.dart';
 import 'package:flutter/material.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
@@ -228,7 +229,7 @@ class _SimpleDatumPageState extends State<SimpleDatumPage> with GlobalHelper {
           onRefresh: _tasks.refresh,
           child: Column(
             children: [
-              _buildSummaryCard(tasks),
+              TaskSummaryCard(tasks: tasks),
               Expanded(
                 child: TaskList(
                   tasks: tasks,
@@ -240,75 +241,6 @@ class _SimpleDatumPageState extends State<SimpleDatumPage> with GlobalHelper {
               ),
             ],
           ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildSummaryCard(AsyncState<List<Task>> tasks) {
-    return tasks.maybeMap(
-      data: (tasks) {
-        if (tasks.isEmpty) return const SizedBox.shrink();
-        final completed = tasks.where((t) => t.isCompleted).length;
-        final total = tasks.length;
-        final pending = total - completed;
-
-        return Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-          child: Row(
-            children: [
-              _buildStatCard(
-                title: 'Pending',
-                value: pending.toString(),
-                color: Colors.blue.shade50,
-                textColor: Colors.blue.shade900,
-              ),
-              const SizedBox(width: 12),
-              _buildStatCard(
-                title: 'Completed',
-                value: completed.toString(),
-                color: Colors.green.shade50,
-                textColor: Colors.green.shade900,
-              ),
-            ],
-          ),
-        );
-      },
-      orElse: () => const SizedBox.shrink(),
-    );
-  }
-
-  Widget _buildStatCard({
-    required String title,
-    required String value,
-    required Color color,
-    required Color textColor,
-  }) {
-    return Expanded(
-      child: ShadCard(
-        backgroundColor: color,
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              value,
-              style: TextStyle(
-                fontSize: 24,
-                fontWeight: FontWeight.bold,
-                color: textColor,
-              ),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              title,
-              style: TextStyle(
-                fontSize: 14,
-                fontWeight: FontWeight.w500,
-                color: textColor.withValues(alpha: 0.8),
-              ),
-            ),
-          ],
         ),
       ),
     );

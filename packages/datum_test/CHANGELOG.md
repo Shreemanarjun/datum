@@ -1,76 +1,19 @@
 ## Unreleased
 
-- Key-naming conformance: a device-only field (`SnakeKeyedEntity.note`) is
-  stored locally, never uploaded, survives a pulled update of its row, and
-  changing it queues nothing. A local adapter's test table needs a `note`
-  column.
-
-- **Conflict matrix** in the sync-stack suite: 14 situations (each side
-  untouched, created, edited once, edited twice or deleted) x 4 resolver
-  policies x both sync directions, on three devices. Every row must end the
-  same on all replicas and the server, as the documented winner, with a
-  conflict reported only when both sides changed, and nothing rewritten
-  afterwards.
-- `GuardedInMemoryRemoteAdapter` (a remote that is `GuardedWriteCapable`),
-  and a fourth remote in `runSyncConformanceMatrix`: every local adapter now
-  runs the whole suite against it too (`remoteGuardsWrites`).
-- Sync-stack suite: two devices that upload edits of one row without seeing
-  each other (guarded: the resolver decides; unguarded: the last upload
-  stays), and a chain of queued edits whose first one landed without its
-  acknowledgement, under every resolver and both directions.
-- Sync-stack suite: scoped syncs (a second scope is not skipped, rows outside
-  a scope are left alone, devices with different scopes see each other's
-  edits, positions are kept for a bounded number of scopes), and an edit
-  survives a failed upload under every resolver.
-- `s.device(deltaSyncOverlap:)`.
-
-- Key-naming conformance: a server timestamp finer than the local store
-  keeps (microseconds vs epoch milliseconds) is not a conflict on every
-  pull, and a real edit in the same millisecond still arrives.
-- Sync-stack suite: an idle sync on an incremental remote still asks for
-  changes; other remotes skip only while the metadata beacon matches. A
-  remote edit of a row the device never touched is taken whatever the
-  resolver; an unsynced local edit of it is a conflict.
-
-- `LocalSyncServer`: `failRetryAfterSeconds` (adds `Retry-After` to injected
-  failures) and `expireFeedsOnce` (410 on the next incremental read).
-  `HttpRemoteAdapter` maps `Retry-After`, 410 → `ResyncRequiredException`,
-  and treats 408/429 as retryable (so does the in-memory remote).
-- Sync-stack suite: `push(expectedVersion:)`, `RemotePriorityResolver` under
-  clock skew in both sync directions, and a rate-limited write (429).
-
-
-- Migration conformance: the migration history lists applied steps in
-  order, records a failing step as failed, and survives a relaunch.
-- Sync-stack suite: backoff retry, `includeDeletes: false`,
-  `resolveConflicts: false`, live pending count / `waitUntilSynced`,
-  `purgeTombstones`, tombstones of unknown rows are not stored,
-  `clearUserData`.
-- Key-naming conformance also drives soft delete, tombstone filtering and
-  `restore` through a manager. The convergence fuzz compares app-visible
-  state (a tombstone equals an absent row).
-
-
-- `runKeyNamingConformanceTests` + `SnakeKeyedEntity`: local adapters must
-  read, scope, list and clear entities whose maps use snake_case keys.
-- Sync-stack suite: a 401 (`AuthenticationException`) pauses sync with the
-  queue untouched and resumes on sign-in; `AuthErrorPolicy.park` parks.
-  Parking tests use 403. The in-memory and HTTP remotes map 401 to
-  `AuthenticationException`.
-
-
-- `bench()` / `runBenchSuite()` / `BenchStats`: multi-run benchmark helper
-  (mean, median, min, stdev; JIT/AOT aware) printing markdown tables.
-- `runSyncConformanceMatrix`: the sync-stack suite for one local adapter
-  against every bundled remote (`InMemoryRemoteAdapter`, HTTP timestamp delta,
-  HTTP cursor feed), incl. parking, crash/reopen, batching, conflicts, soft
-  deletes, clock skew and user switching.
-- `runResourceConformanceTests` (run by the matrix): a disposed manager is
-  garbage-collectable (VM-service forced GC + `WeakReference`), no timer
-  outlives dispose, heap stays flat across 180 sync cycles, storage doesn't
-  grow with edit history, request budgets (no per-item reads, cheap idle
-  sync) and event-loop stalls during a 2,000-row pull.
-- `LocalSyncServer` filters `modifiedSince` by its own received-at time.
+- `runSyncConformanceMatrix`: the sync-stack suite for one local adapter against four remotes (in-memory, in-memory that guards writes, HTTP by timestamp, HTTP by cursor).
+- Sync-stack suite additions: the conflict matrix (16 situations x 4 resolver policies x both directions, three devices), overlapping uploads, scoped syncs, lost acknowledgements, expired sessions (401), rejected writes (403), `Retry-After`, `push(expectedVersion:)`, clock skew, backoff, `includeDeletes`.
+- `runLargeQueueConformanceTests`: 20,000 operations queued offline upload in one sync.
+- `runScaleBenchSuite` / `runScaleMemoryGuardTest`: 50,000 rows, time and resident memory.
+- `runConvergenceFuzzTests(resolver:, direction:)`.
+- `runKeyNamingConformanceTests` + `SnakeKeyedEntity`: snake_case keys, timestamp precision, soft deletes, device-only fields (a fixed schema needs a `note` column).
+- `runResourceConformanceTests`; migration conformance checks the migration history.
+- `GuardedInMemoryRemoteAdapter`.
+- `syncWithWritesDuring` / `expectIsolateSyncRefused` / `isolateSyncManager` / `AlwaysOnline`: `useIsolateSync` over real HTTP, with writes from the calling isolate during the cycle.
+- `HttpRemoteAdapter(liveChanges: true)`: a change feed over server-sent events, with reconnect. It sends `Idempotency-Key` and reports HTTP status codes.
+- `LocalSyncServer`: change feed with faults (`severFeeds()`, `dropNextFeedEvents`, `duplicateNextFeedEvents`, `swapNextFeedEvents`, `feedLatency`), `loseNextWriteAnswers`, `replayedWrites`, `failRetryAfterSeconds`; `modifiedSince` filters by its own received-at time.
+- `bench()` / `runBenchSuite()` / `BenchStats`; `s.device(deltaSyncOverlap:)`.
+- `runMigrationConformanceTests(upgradeLocal:)`: operations queued before an app update are migrated and upload in the new shape; a failed migration restores them.
+- `LocalSyncServer.clockOffset` and `GET /time`; `HttpRemoteAdapter.remoteNow()`.
 
 ## 1.1.0
 

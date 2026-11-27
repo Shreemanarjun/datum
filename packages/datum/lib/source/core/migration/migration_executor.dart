@@ -1,3 +1,4 @@
+import 'package:datum/source/adapter/adapter_capabilities.dart';
 import 'package:datum/source/adapter/local_adapter.dart';
 import 'package:datum/source/core/migration/migration.dart';
 import 'package:datum/source/core/migration/migration_plan.dart';
@@ -57,6 +58,8 @@ class MigrationExecutor<T extends DatumEntityInterface> {
 
     // Snapshot current adapter state so we can restore on failure.
     final originalData = await localAdapter.getAllRawData(userId: null);
+    final queue = switch (localAdapter) { final PendingQueueMigrationCapable capable => capable, _ => null };
+    final originalQueue = await queue?.getRawPendingOperations();
     final originalStoredVersion = await localAdapter.getStoredSchemaVersion();
     logger.info('Starting schema migration from version $originalStoredVersion to $targetVersion...');
 
@@ -67,24 +70,54 @@ class MigrationExecutor<T extends DatumEntityInterface> {
       apply: (migration) async {
         final rawData = await localAdapter.getAllRawData();
         await localAdapter.overwriteAllRawData(rawData.map(migration.migrate).toList());
+        await migratePendingQueue(localAdapter, migration);
         return rawData.length;
       },
       // Stores without transactional rollback need the snapshot put back.
       restore: () async {
         await localAdapter.overwriteAllRawData(originalData);
+        if (originalQueue != null) await queue!.overwriteRawPendingOperations(originalQueue);
         await localAdapter.setStoredSchemaVersion(originalStoredVersion);
       },
     );
   }
 }
 
+/// Rewrites the payload of every queued operation with [migration], so an
+/// edit made before the upgrade uploads in the new shape.
+Future<void> migratePendingQueue(LocalAdapter localAdapter, Migration migration) async {
+  if (localAdapter case final PendingQueueMigrationCapable queue) {
+    final operations = await queue.getRawPendingOperations();
+    if (operations.isEmpty) return;
+    await queue.overwriteRawPendingOperations([
+      for (final operation in operations)
+        if (operation['data'] case final Map data)
+          // The delta was written for the old schema: the whole row uploads.
+          {...operation, 'data': migration.migrate(Map<String, dynamic>.from(data)), 'delta': null}
+        else
+          operation,
+    ]);
+  }
+}
+
+/// Whether [localAdapter] holds a queued operation; one the new `fromMap`
+/// cannot read counts.
+Future<bool> _hasQueuedOperations(LocalAdapter localAdapter) async {
+  try {
+    // ponytail: only users who still have rows are seen.
+    for (final userId in await localAdapter.getAllUserIds()) {
+      if ((await localAdapter.getPendingOperations(userId)).isNotEmpty) return true;
+    }
+    return false;
+  } on Object {
+    return true;
+  }
+}
+
 /// Runs [steps] in order inside the adapter's transaction. [apply] performs
-/// one step and returns the number of rows it rewrote (null if unknown); the
-/// stored schema version is stamped after each step.
-///
-/// The migration history gets one row per applied step once the whole chain
-/// has committed (a rolled-back chain leaves no "applied" rows), or one
-/// failed row for the step that threw, written after [restore] ran.
+/// one step and returns the number of rows it rewrote (null if unknown).
+/// History rows are written once the chain has committed, or one failed row
+/// for the step that threw.
 Future<MigrationResult> runMigrationSteps<T extends DatumEntityInterface, M extends Migration>({
   required LocalAdapter<T> localAdapter,
   required List<M> steps,
@@ -104,6 +137,10 @@ Future<MigrationResult> runMigrationSteps<T extends DatumEntityInterface, M exte
         rowCount: rowCount,
         error: error,
       );
+
+  if (steps.isNotEmpty && localAdapter is! PendingQueueMigrationCapable && await _hasQueuedOperations(localAdapter)) {
+    logger.warn('${localAdapter.runtimeType} is not PendingQueueMigrationCapable: queued operations keep their old payload.');
+  }
 
   try {
     await localAdapter.transaction<void>(() async {

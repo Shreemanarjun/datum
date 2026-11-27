@@ -32,7 +32,7 @@ import 'package:datum/source/core/query/datum_query_matcher.dart';
 /// ```dart
 /// final adapter = InMemoryLocalAdapter<Task>(fromMap: Task.fromMap);
 /// ```
-class InMemoryLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T> with WatchableAdapter, TransactionalAdapter, PaginatedAdapter {
+class InMemoryLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T> with WatchableAdapter, TransactionalAdapter, PaginatedAdapter, PendingQueueMigrationCapable {
   /// Creates an in-memory adapter. [fromMap] is required so [patch] and
   /// raw-data migration can rebuild entities from maps.
   InMemoryLocalAdapter({required this.fromMap, int schemaVersion = 0}) : _schemaVersion = schemaVersion;
@@ -41,7 +41,8 @@ class InMemoryLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<
   final T Function(Map<String, dynamic> map) fromMap;
 
   final Map<String, Map<String, T>> _storage = {};
-  final Map<String, List<DatumSyncOperation<T>>> _pendingOps = {};
+  // userId -> operation id -> operation, in queue order.
+  final Map<String, Map<String, DatumSyncOperation<T>>> _pendingOps = {};
   final Map<String, DatumSyncMetadata> _metadata = {};
   final Map<String, DatumSyncResult<T>> _lastSyncResults = {};
   final _changeController = StreamController<DatumChangeDetail<T>>.broadcast();
@@ -227,23 +228,32 @@ class InMemoryLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<
   // --- Pending operations / metadata / schema ------------------------------
 
   @override
-  Future<List<DatumSyncOperation<T>>> getPendingOperations(String userId) async => List.of(_pendingOps[userId] ?? const []);
+  Future<List<DatumSyncOperation<T>>> getPendingOperations(String userId) async => List.of(_pendingOps[userId]?.values ?? const []);
 
   @override
   Future<void> addPendingOperation(String userId, DatumSyncOperation<T> operation) async {
-    final ops = _pendingOps.putIfAbsent(userId, () => []);
-    final i = ops.indexWhere((o) => o.id == operation.id);
-    if (i != -1) {
-      ops[i] = operation;
-    } else {
-      ops.add(operation);
-    }
+    (_pendingOps[userId] ??= {})[operation.id] = operation;
   }
 
   @override
   Future<void> removePendingOperation(String operationId) async {
     for (final ops in _pendingOps.values) {
-      ops.removeWhere((o) => o.id == operationId);
+      if (ops.remove(operationId) != null) return;
+    }
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> getRawPendingOperations() async => [
+        for (final ops in _pendingOps.values)
+          for (final op in ops.values) op.toMap(),
+      ];
+
+  @override
+  Future<void> overwriteRawPendingOperations(List<Map<String, dynamic>> operations) async {
+    _pendingOps.clear();
+    for (final raw in operations) {
+      final op = DatumSyncOperation<T>.fromMap(raw, fromMap);
+      (_pendingOps[op.userId] ??= {})[op.id] = op;
     }
   }
 
@@ -269,8 +279,8 @@ class InMemoryLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<
 
   @override
   Future<List<Map<String, dynamic>>> getAllRawData({String? userId}) async {
-    final items = await readAll(userId: userId);
-    return items.map((e) => e.toDatumMap()).toList();
+    // Not through fromMap: a migration reads rows the new decoder cannot.
+    return _stored(userId).map((e) => e.toDatumMap()).toList();
   }
 
   @override

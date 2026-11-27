@@ -50,20 +50,15 @@ class DatumSyncOperation<T extends DatumEntityInterface> extends Equatable {
   final int sizeInBytes;
 
   /// Why this operation failed permanently, or `null` while it is live.
-  ///
-  /// A parked operation stays queued (no data loss) but sync skips it, and
-  /// every later operation for the same entity, until the app calls
+  /// Sync skips a parked operation, and later ones for the same entity, until
   /// `DatumManager.retryParkedOperations` or `discardParkedOperations`.
   final String? parkedError;
 
   /// Whether sync has given up on this operation; see [parkedError].
   bool get isParked => parkedError != null;
 
-  /// The version the row had on this device before this edit: for an
-  /// entity's oldest pending operation, the version it last had in common
-  /// with the remote. A remote row still at (or below) that version has not
-  /// changed since, so the edit is simply ahead of it, not in conflict.
-  ///
+  /// The version the row had on this device before this edit. A remote row
+  /// still at (or below) it has not changed since, so there is no conflict.
   /// Null for a create, and for operations queued before this field existed.
   final int? baseVersion;
 
@@ -147,8 +142,7 @@ class DatumSyncOperation<T extends DatumEntityInterface> extends Equatable {
 
   /// A live copy of this parked operation with its retry budget reset. When
   /// the full entity is held, the stored delta is dropped so the retry sends
-  /// the entity, serialized afresh: the patch itself may be what failed (e.g.
-  /// a delta written by an older build in a format the server rejects).
+  /// the whole entity: the patch itself may be what failed.
   DatumSyncOperation<T> unparked() => DatumSyncOperation<T>(
         id: id,
         userId: userId,

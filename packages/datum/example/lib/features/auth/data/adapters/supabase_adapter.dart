@@ -10,9 +10,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:recase/recase.dart';
 
 /// Retries a dropped realtime subscription with capped exponential backoff
-/// (1, 2, 4, 8, 16, then every 30 seconds). It never gives up: a device that
-/// was offline for a while must get its live updates back without an app
-/// restart.
+/// (1, 2, 4, 8, 16, then every 30 seconds). It never gives up.
 class _SubscriptionRetryManager {
   Timer? _retryTimer;
   int _attempts = 0;
@@ -127,9 +125,8 @@ class SupabaseRemoteAdapter<T extends DatumEntityInterface>
   Stream<bool> get authStateStream => _authStateController.stream;
 
   /// Runs a PostgREST call with its failures mapped onto Datum exceptions: a
-  /// missing or expired session → [AuthenticationException] (sync pauses until
-  /// sign-in), a row-level-security rejection → [AuthorizationException]
-  /// (the write parks).
+  /// missing or expired session is an [AuthenticationException] (sync
+  /// pauses), an RLS rejection an [AuthorizationException] (the write parks).
   Future<R> _guarded<R>(Future<R> Function() call) async {
     if (_client.auth.currentSession == null) {
       throw const AuthenticationException(message: 'No Supabase session');
@@ -367,9 +364,7 @@ class SupabaseRemoteAdapter<T extends DatumEntityInterface>
             'Row $id in $tableName is at version ${row['version']}, past $baseVersion');
   }
 
-  // One statement each: Postgres checks and writes, or does neither. Two
-  // devices can no longer overwrite each other's upload, however their
-  // syncs overlap.
+  // One statement each: Postgres checks and writes, or does neither.
   @override
   Future<Set<String>> createAllIfAbsent(List<T> entities) => _guarded(() async {
         if (entities.isEmpty) return const {};
@@ -828,9 +823,8 @@ class SupabaseRemoteAdapter<T extends DatumEntityInterface>
       // Don't attempt subscription if not authenticated - let auth monitoring handle it
       return;
     }
-    // initialize(), the first changeStream listener and auth monitoring all
-    // call this; a second channel on the same topic closes the first one and
-    // triggered a spurious retry + full resync.
+    // Called from several places; a second channel on the same topic would
+    // close the first one.
     if (_channel != null) return;
 
     try {
@@ -1161,8 +1155,7 @@ class SupabaseRemoteAdapter<T extends DatumEntityInterface>
 
   @override
   Future<void> update(T entity) => _guarded(() async {
-        // The sync engine calls `update` for full-data updates.
-        // We can use `upsert` to handle both creating and replacing the entity.
+        // `upsert` both creates and replaces the entity.
         final data = _toSnakeCase(entity.toDatumMap(target: MapTarget.remote));
         data['user_id'] = entity.userId;
         try {

@@ -123,9 +123,8 @@ class ColdStartManager {
       // For testing: execute synchronously
       await _runColdStartSync(userId, syncFunction, entityType, mode);
     } else {
-      // Start cold start sync in background to prevent blocking app initialization.
-      // Future.delayed with zero duration keeps it working with fakeAsync in tests.
-      // Failures are logged by _runColdStartSync and retried on next launch.
+      // Runs in the background so app initialization is not blocked.
+      // Future.delayed keeps it working with fakeAsync in tests.
       unawaited(Future.delayed(Duration.zero, () => _runColdStartSync(userId, syncFunction, entityType, mode)).catchError((Object _) {}));
     }
 
@@ -304,9 +303,8 @@ class ColdStartManager {
   }
 
   /// Determines if full sync should be forced based on strategy.
-  /// Only the `fullSync` strategy re-reads everything. The others run a
-  /// normal cycle: skipped when nothing changed, incremental when the remote
-  /// adapter supports it.
+  /// Only the `fullSync` strategy re-reads everything; the others run a
+  /// normal cycle.
   bool _shouldForceFullSync() => _config.strategy == ColdStartStrategy.fullSync;
 
   /// Resets cold start state for a specific user (useful for testing).

@@ -22,6 +22,8 @@ PKGS="datum datum_sqlite" tool/bench.sh main
 | sync engine | [`sync_benchmark.dart`](sync_benchmark.dart) |
 | SQLite adapter (file database) | [`../../datum_sqlite/benchmark/sqlite_benchmark.dart`](../../datum_sqlite/benchmark/sqlite_benchmark.dart) |
 | Hive adapter (file boxes) | [`../../datum_hive/benchmark/hive_benchmark.dart`](../../datum_hive/benchmark/hive_benchmark.dart) |
+| SQLite adapter, 50,000 rows | [`../../datum_sqlite/benchmark/sqlite_scale_benchmark.dart`](../../datum_sqlite/benchmark/sqlite_scale_benchmark.dart) |
+| Hive adapter, 50,000 rows | [`../../datum_hive/benchmark/hive_scale_benchmark.dart`](../../datum_hive/benchmark/hive_scale_benchmark.dart) |
 
 ## Results, 2026-11-26
 
@@ -181,3 +183,72 @@ The state holders alone, 10,000 writes of a status snapshot, best of 12, ms:
 `tool/bench.sh` now copies `pubspec.lock` into the baseline worktree. The
 lock file is not in git, so a baseline used to be measured with whatever
 versions resolved that day (here `async` 2.13.1 against 2.13.0).
+
+## 50,000 rows, 2026-11-27
+
+One user's 50,000 rows in a SQLite file and in Hive file boxes: the bulk
+load, the reads, and one full `DatumManager.synchronize` against an in-memory
+remote that holds the same rows. These two suites report resident memory
+(RSS) as well as time, and are not part of `tool/bench.sh`. Apple M1 Pro,
+Dart 3.13.4.
+
+```sh
+cd packages/datum_sqlite && dart run benchmark/sqlite_scale_benchmark.dart --runs 3
+cd packages/datum_hive && dart run benchmark/hive_scale_benchmark.dart --runs 3
+```
+
+### SQLite, 3 runs: mean / median / min / stdev, ms; RSS, MB
+
+| Case | Mode | Time | RSS | Peak RSS |
+|---|---|---|---:|---:|
+| `createAll` 50,000 | JIT | 377.25 / 376.99 / 371.48 / 5.91 | 410 | 507 |
+| `createAll` 50,000 | AOT | 421.50 / 421.89 / 417.81 / 3.51 | 75 | 85 |
+| `readAll(userId)` | JIT | 226.27 / 227.15 / 224.30 / 1.71 | 420 | 507 |
+| `readAll(userId)` | AOT | 228.72 / 228.84 / 227.76 / 0.91 | 90 | 100 |
+| `watchAll(userId)`, first emission | JIT | 224.99 / 225.27 / 223.78 / 1.10 | 419 | 507 |
+| `watchAll(userId)`, first emission | AOT | 230.40 / 230.63 / 229.81 / 0.52 | 90 | 102 |
+| `watchCount(userId)`, first emission | JIT | 1.48 / 1.45 / 1.43 / 0.07 | 408 | 507 |
+| `watchCount(userId)`, first emission | AOT | 1.25 / 1.24 / 1.24 / 0.01 | 78 | 102 |
+| `synchronize`, nothing to transfer | JIT | 1194.14 / 1189.58 / 1153.29 / 43.30 | 486 | 517 |
+| `synchronize`, nothing to transfer | AOT | 1253.54 / 1252.99 / 1251.27 / 2.59 | 162 | 176 |
+| `synchronize`, 1% of rows changed remotely | JIT | 1401.19 / 1403.12 / 1396.58 / 4.01 | 487 | 518 |
+| `synchronize`, 1% of rows changed remotely | AOT | 1559.79 / 1579.31 / 1517.38 / 36.77 | 163 | 177 |
+
+### Hive, 3 runs: mean / median / min / stdev, ms; RSS, MB
+
+| Case | Mode | Time | RSS | Peak RSS |
+|---|---|---|---:|---:|
+| `createAll` 50,000 | JIT | 1229.53 / 1163.35 / 1145.71 / 130.20 | 420 | 504 |
+| `createAll` 50,000 | AOT | 1069.77 / 1067.70 / 1064.60 / 6.46 | 99 | 115 |
+| `readAll(userId)` | JIT | 201.22 / 202.56 / 198.53 / 2.34 | 435 | 504 |
+| `readAll(userId)` | AOT | 185.11 / 183.61 / 183.52 / 2.67 | 102 | 118 |
+| `watchAll(userId)`, first emission | JIT | 204.52 / 204.11 / 204.04 / 0.77 | 436 | 504 |
+| `watchAll(userId)`, first emission | AOT | 186.00 / 185.60 / 185.29 / 0.98 | 114 | 118 |
+| `synchronize`, nothing to transfer | JIT | 1103.65 / 1096.48 / 1096.10 / 12.74 | 495 | 521 |
+| `synchronize`, nothing to transfer | AOT | 1177.68 / 1171.65 / 1150.43 / 30.71 | 169 | 198 |
+| `synchronize`, 1% of rows changed remotely | JIT | 1123.76 / 1124.01 / 1111.03 / 12.61 | 496 | 529 |
+| `synchronize`, 1% of rows changed remotely | AOT | 1202.49 / 1195.93 / 1190.45 / 16.35 | 171 | 199 |
+
+### Reading the numbers
+
+- **RSS** is `ProcessInfo.currentRss` when the timed part of a case ended,
+  the largest of the 3 runs. **Peak RSS** is `ProcessInfo.maxRss` at that
+  moment: the high-water mark of the process, so it never falls from one
+  case to the next.
+- **Read the AOT rows for memory.** A JIT process holds the Dart compiler:
+  400 to 450 MB are resident before the first case starts, against 15 MB in
+  AOT.
+- **A full sync of 50,000 unchanged rows takes about 1.2 s and peaks under
+  200 MB.** It reads every remote row, reads the local rows 100 at a time
+  to compare them, and hashes the store for the sync metadata. Changing 1%
+  of the rows remotely adds 0.3 s on SQLite (every batch of 100 holds one
+  changed row, so 500 one-row transactions) and almost nothing on Hive.
+- **Counting.** SQLite counts in the database (`watchCount`, 1.3 ms against
+  230 ms for `readAll`). Hive has no count query: a count is a `readAll`.
+- **Bulk load.** Hive has no bulk write, so `createAll` is 50,000 `put`
+  calls (1.1 s). SQLite writes them in one transaction (0.4 s).
+- **Guard.** `datum_sqlite/test/sqlite_scale_memory_test.dart` and
+  `datum_hive/test/hive_scale_memory_test.dart` load the 50,000 rows and run
+  the sync with nothing to transfer under `dart test`. That raises the peak
+  RSS by about 140 MB (SQLite) and 160 MB (Hive); the tests fail at 280 MB
+  and 320 MB.

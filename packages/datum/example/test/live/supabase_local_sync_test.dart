@@ -1,14 +1,10 @@
-// Live sync journeys against a LOCAL Supabase stack (no Docker needed):
+// Live sync journeys against a local Supabase stack. Skipped when
+// SUPABASE_URL isn't defined. To run:
 //
 //   cd packages/datum/example
 //   supabase start --runtime native        # once; schema from supabase/migrations
 //   flutter test test/live --dart-define=SUPABASE_URL=http://127.0.0.1:54321 \
 //     --dart-define=SUPABASE_ANON_KEY=<PUBLISHABLE_KEY from `supabase status --env`>
-//
-// Two "devices" (separate clients + local stores, same account) exercise the
-// real example SupabaseRemoteAdapter: push, pull, realtime fan-out, soft
-// deletes, concurrent edits, offline replay and an expired session. Each step
-// is timed and printed. Skipped when SUPABASE_URL isn't defined.
 import 'package:datum/datum.dart';
 import 'package:datum_test/datum_test.dart' show TestConnectivityChecker;
 import 'package:example/const/secrets.dart';
@@ -282,9 +278,8 @@ void main() {
     expect(await onServer('live-11'), 'edited on the deferring device');
     expect(await remote.device.manager.getPendingCount(userId), 0);
 
-    // 3. Both edit the same row: that is a conflict, and each device's
-    //    resolver decides. Pull first, so the other edit is seen before
-    //    anything is overwritten.
+    // 3. Both edit the same row: a conflict each device's resolver decides.
+    //    Pull first, so the other edit is seen before anything is overwritten.
     await edit(a, 'live-12', 'A got there first');
     await a.manager.synchronize(userId);
     await edit(remote.device, 'live-12', 'the deferring device, later');
@@ -327,10 +322,8 @@ void main() {
     await a.manager.synchronize(userId, options: const DatumSyncOptions(forceFullSync: true));
     expect((await a.manager.read(_id('live-15'), userId: userId))?.title, 'current write');
 
-    // 5. Overlapping uploads: A edits once, the deferring device twice, and
-    //    each uploads without looking first. Whichever way the race with
-    //    realtime goes, the second upload must not replace A's: the server
-    //    refuses it, or the live change reaches the device first.
+    // 5. Overlapping uploads: A edits once, the deferring device twice, each
+    //    without pulling first. The second upload must not replace A's.
     await edit(a, 'live-16', 'A, one edit');
     await edit(remote.device, 'live-16', 'deferring device, first edit');
     await edit(remote.device, 'live-16', 'deferring device, second edit');
@@ -345,10 +338,8 @@ void main() {
     expect(remote.conflicts.where((id) => id == _id('live-16')), hasLength(1));
     expect(await onServer('live-16'), 'A, one edit');
 
-    // 6. What the three phones did by hand: a device goes offline holding a
-    //    queued edit; the same row changes twice elsewhere and arrives over
-    //    realtime. The offline device takes the newer row, its own edit
-    //    leaves the queue, and reconnecting uploads nothing over it.
+    // 6. A device goes offline holding a queued edit; the row changes twice
+    //    elsewhere. It takes the newer row and uploads nothing over it.
     final offline = await join(LastWriteWinsResolver<Task>());
     final liveBatches = <LiveChangesAppliedEvent<Task>>[];
     final liveSub = offline.device.manager.onLiveChangesApplied.listen(liveBatches.add);

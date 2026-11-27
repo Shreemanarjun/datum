@@ -121,21 +121,24 @@ class NetworkException extends DatumException {
   /// `Retry-After`), when it said. The engine waits at least this long.
   final Duration? retryAfter;
 
+  /// The HTTP status the server answered with, when there was an answer.
+  final int? statusCode;
+
   const NetworkException({
     required super.message,
     super.details,
     this.isRetryable = true,
     this.retryAfter,
+    this.statusCode,
   }) : super(code: DatumExceptionCode.networkError);
 
   @override
-  List<Object?> get props => [...super.props, isRetryable, retryAfter];
+  List<Object?> get props => [...super.props, isRetryable, retryAfter, statusCode];
 }
 
 /// Thrown by a remote adapter's incremental read (`readSince` /
 /// `readChanges`) when the server can no longer serve changes from the given
-/// watermark or cursor — a compacted change log, an expired cursor, HTTP 410.
-/// The engine answers by reading everything again.
+/// watermark or cursor (e.g. HTTP 410). The engine then reads everything.
 class ResyncRequiredException extends DatumException {
   const ResyncRequiredException({
     required super.message,

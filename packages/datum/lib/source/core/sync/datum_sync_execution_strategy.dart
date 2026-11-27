@@ -150,14 +150,8 @@ class ParallelStrategy implements DatumSyncExecutionStrategy {
     try {
       await Future.wait(futures, eagerError: true);
     } catch (e) {
-      // Fail fast, but QUIESCE first: eagerError rethrows as soon as one
-      // operation fails while its already-dispatched siblings keep running
-      // and mutating the adapters in the background. If we rethrew
-      // immediately, the caller would see the sync as failed (and possibly
-      // start a retry) while those writes were still in flight —
-      // double-processing races. Waiting for every future to settle (their
-      // own errors swallowed; the first error is what propagates)
-      // guarantees no work continues after the failure is reported.
+      // Wait for every dispatched sibling to settle before rethrowing, so no
+      // write is still in flight when the failure is reported.
       await Future.wait<void>(
         futures.map((f) => f.then<void>((_) {}, onError: (_, __) {})),
       );

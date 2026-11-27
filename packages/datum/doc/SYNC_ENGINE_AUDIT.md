@@ -196,6 +196,20 @@ else says why.
    edits were uploaded first, then the winner. The winner now replaces them:
    one upload, made on top of the remote row it was compared with.
 
+23. **Live events were handled as they came, several at once.** An older
+   state arriving with a newer one could be saved last, and a repeat in one
+   batch counted twice. Batches are handled one after the other, with one
+   change per row (the highest version).
+24. **A feed event at the local row's version, with other content, was
+   resolved on the spot.** It may be a state the remote has already replaced
+   with this device's row; resolving it queued an upload nobody needed, which
+   a later sync could send over a newer row. With nothing queued locally the
+   engine now starts a sync and lets the pull decide.
+25. **A delta edit could ride in a bulk update of full rows**, and overwrite
+   fields another device had changed. A delta is always sent as a patch.
+26. **The debounced after-write sync ran again after a slow sync.** It now
+   waits for a running sync and starts only if something is still queued.
+
 ### What is a conflict now
 
 | Local row | Remote row | Result |
@@ -206,21 +220,30 @@ else says why.
 | any | same version, different content | conflict: the resolver decides |
 | carries a vector clock | concurrent clock | conflict: the resolver decides |
 
-Two devices whose syncs overlap can both upload before either looks. Who
-finds out depends on what the backend and the rows record:
+### What the remote has to provide
 
-| Backend | Rows | Overlapping uploads of one row |
+Two devices whose syncs overlap can both upload before either looks. Whether
+that is noticed is decided where the two uploads meet, at the remote. A
+client can look before it writes, but another client can write between the
+look and the write, however short that is; only the backend can check and
+write in one step. So it is part of the remote adapter's contract, and the
+engine uses whatever the adapter and the rows give it:
+
+| The remote adapter | Rows | Overlapping uploads of one row |
 |---|---|---|
-| refuses stale writes (`GuardedWriteCapable`) | any | the second upload is refused and goes to the resolver on that device |
-| accepts every write | carry a vector clock | each device sees the clocks are concurrent: the resolver decides |
-| accepts every write | no vector clock, same number of edits | same version, different content: the resolver decides |
-| accepts every write | no vector clock, different number of edits | the last upload stays; the other device takes it as an update |
+| refuses stale writes (`GuardedWriteCapable`) | any | the second upload is refused and goes to the resolver on that device, in the same sync |
+| accepts every write | carry a vector clock | each device sees the clocks are concurrent on its next sync: the resolver decides |
+| accepts every write | no vector clock | last upload wins, as on any plain REST backend. Same number of edits on both sides: both devices see the same version with different content, and the resolver decides. Different numbers: the device with fewer edits takes the other row as an update |
 
-The last row is not something the engine can detect: neither the backend nor
-the rows hold anything that says the two edits never saw each other. The
-example's Supabase adapter guards its writes, so the example app is in the
-first row. Each row has a test: the conflict matrix and "two devices upload
-edits of one row without seeing each other" (rows one, three and four), and
+The third row is what an app chooses by registering a remote that only
+stores what it is sent, for rows without a clock. The engine does not hide
+it: the initialization log says for every entity type which of the three it
+is (`Overlapping uploads: refused by the remote, then resolved`, or `the
+last one stays unless rows carry a vector clock`). The example's Supabase
+adapter guards its writes, with one conditional `UPDATE` per edit.
+
+Each row has a test: the conflict matrix and "two devices upload edits of
+one row without seeing each other" (rows one and three, on every stack), and
 `collaborative_editor_test.dart` (row two).
 
 ## 3. Earlier open items: how each was closed
@@ -276,12 +299,7 @@ Not goals, with the reason:
 - **Attachments.** Files belong in object storage. Sync the reference (URL,
   digest) as a normal field.
 
-Every item of this audit is implemented. One property depends on the
-backend rather than on the engine: a backend that accepts every write, with
-rows that carry no vector clock, cannot report two overlapping uploads that
-differ in their number of edits (see the table in §2). Implement
-`GuardedWriteCapable` in the remote adapter, or give the entity a vector
-clock, to close it.
+Every item of this audit is implemented.
 
 What each rule guarantees is checked by the conflict matrix and the scope
 tests of the sync-stack conformance suite (`datum_test`), which every local
@@ -326,8 +344,12 @@ are only for events (something happened), never for "what is it now".
 - The stream getters that existed before (`statusStream`, `health`,
   `allHealths`, `metrics`, ...) are views of these signals (`watchSignal`):
   current value first, then each change, closed when the owner is disposed.
-- The package exports `signals_core` and stays pure Dart: no Flutter import,
-  no rxdart.
+- The package exports `signals_core` (`package:datum/signals.dart` is the
+  whole library; `datum.dart` leaves out the four functions `signals_flutter`
+  replaces) and stays pure Dart: no Flutter import, no rxdart.
+- The engine removes the debug-build observer of `signals_core` when it
+  starts (`DatumConfig.signalsDevTools` keeps it), so signals log nothing
+  and cost the same in debug as in release.
 
 `test/architecture_test.dart` enforces this too: nothing in `lib` imports
 rxdart or Flutter, or declares a subject or a notifier.

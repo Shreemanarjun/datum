@@ -410,9 +410,8 @@ class CascadeDeleteCoordinator<T extends DatumEntityInterface> {
     }
   }
 
-  /// Patches [updateData] (a nulled foreign key) onto the step's entity.
-  /// Cascade steps run without events, so this uses the adapter patch
-  /// directly. Returns false (after logging) when the patch fails.
+  /// Patches [updateData] (a nulled foreign key) onto the step's entity
+  /// through the adapter, without events. Returns false when the patch fails.
   Future<bool> _applySetNull(
     CascadeDeleteStep step,
     Map<String, dynamic> updateData,

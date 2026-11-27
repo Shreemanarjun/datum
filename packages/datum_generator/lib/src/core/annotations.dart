@@ -81,21 +81,14 @@ class DatumField {
 
   /// Whether the generated `diff` compares this field.
   ///
-  /// `null` (default) keeps the built-in rule: every serialized field is
-  /// compared except the identity and bookkeeping ones (`id`, `userId`,
-  /// `createdAt`, `modifiedAt`, `version`).
-  ///
-  /// `false` treats the field like `id` or `createdAt`: it is written when
-  /// the row is created and ignored by later updates — a change to it is
-  /// neither saved locally nor uploaded. Use it for set-once values
-  /// (`createdBy`, `kind`). `true` makes a bookkeeping field count as a
-  /// change (e.g. to sync an edited `createdAt`).
+  /// `null` (default): every serialized field is compared except `id`,
+  /// `userId`, `createdAt`, `modifiedAt` and `version`. `false`: the field is
+  /// written on create and ignored by later updates (set-once values).
+  /// `true`: a bookkeeping field counts as a change.
   final bool? diff;
 
-  /// Keeps the field on this device: it is stored locally and never
-  /// uploaded, and a row arriving from the remote (a pull, a live change, a
-  /// conflict the remote wins) leaves its value as it is. A change to it
-  /// alone is saved without queueing an upload.
+  /// Keeps the field on this device: it is stored locally, never uploaded,
+  /// and left as it is by rows arriving from the remote.
   ///
   /// The field must be nullable: a row first received from the remote has no
   /// value for it. Fixed-schema local stores need a column for it.

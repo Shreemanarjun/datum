@@ -19,7 +19,13 @@ class QueueManager<T extends DatumEntityInterface> {
   QueueManager({required this.localAdapter, required this.logger});
 
   /// Adds a new synchronization [operation] to the queue for its user.
+  /// Changes with every write to the queue, so a reader can tell whether
+  /// what it loaded is still current.
+  int get revision => _revision;
+  int _revision = 0;
+
   Future<void> enqueue(DatumSyncOperation<T> operation) async {
+    _revision++;
     await localAdapter.addPendingOperation(operation.userId, operation);
   }
 
@@ -27,6 +33,7 @@ class QueueManager<T extends DatumEntityInterface> {
   ///
   /// This is typically called after an operation has been successfully synced.
   Future<void> dequeue(String operationId) async {
+    _revision++;
     await localAdapter.removePendingOperation(operationId);
   }
 
@@ -36,7 +43,7 @@ class QueueManager<T extends DatumEntityInterface> {
   /// operation. The underlying [LocalAdapter.addPendingOperation] is expected
   /// to handle replacement if an operation with the same ID already exists.
   Future<void> update(DatumSyncOperation<T> operation) async {
-    // This assumes addPendingOperation handles replacement if the op exists
+    _revision++;
     await localAdapter.addPendingOperation(operation.userId, operation);
   }
 
@@ -56,6 +63,7 @@ class QueueManager<T extends DatumEntityInterface> {
   /// This is a destructive action and should be used with care, for example,
   /// when a user logs out and their local data should be wiped.
   Future<void> clear(String userId) async {
+    _revision++;
     await localAdapter.clearUserData(userId);
   }
 

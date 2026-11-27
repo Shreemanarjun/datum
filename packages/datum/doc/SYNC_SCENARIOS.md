@@ -122,6 +122,13 @@ Three devices: this device (the resolver under test), the device that made
 the remote changes, and an observer that never edits. Every device follows
 one policy, seen from its own side.
 
+The rows are complete for one row of data: each side either leaves it alone,
+edits it once, edits it more than once, or deletes it. That is 4 x 4
+combinations less the one where nobody does anything, 15, plus the row both
+sides create. Longer and mixed histories are sampled by `sync.fuzz` (random
+operations on several devices must converge) and `sync.chaos` (the same
+under network faults).
+
 | Row | Remote side did | This device did (unsynced) | Must end as |
 |---|---|---|---|
 | `remote-edit` | one edit | nothing | the remote edit, no conflict |
@@ -138,11 +145,13 @@ one policy, seen from its own side.
 | `local-edit-remote-delete` | delete | one edit | per policy |
 | `local-delete-remote-edit` | one edit | delete | per policy |
 | `both-delete` | delete | delete | deleted |
+| `local-twice-remote-delete` | delete | two edits | per policy |
+| `local-delete-remote-twice` | two edits | delete | per policy |
 
 Policies: last write wins everywhere; this device wins (local priority here,
 remote priority elsewhere); the other device wins (remote priority here,
 local priority there); merge everywhere. Each runs pull-first and push-first:
-14 rows x 4 policies x 2 directions, on each of the 12 stacks.
+16 rows x 4 policies x 2 directions, on each of the 12 stacks.
 
 For every row: all three devices and the server end the same; rows marked
 "per policy" end as the policy's winner (the table is `_policies` in the
@@ -200,6 +209,30 @@ Suite: `datum/test/unit/live_changes_test.dart`
 - `a live change follows the pull rules: stale rows are ignored and a row competing with an unsynced edit goes to the resolver`
 - `a live change keeps the device-only fields of the row it updates`
 
+## sync.live.http: Changes received live over a real socket, with faults
+
+Suite: `datum/test/integration/live_changes_over_http_test.dart`
+
+Two or three devices against `LocalSyncServer`, whose change feed can be cut, lose, repeat, delay and reorder events.
+
+- `a change synced by one device is saved on the others without a sync, reported there with its row count, and not reported to its author`
+- `a device whose feed drops reconnects by itself, and what it missed comes with its next sync, saved once and without a conflict`
+- `an event delivered a second time, or after a newer one of the same row, changes nothing and is not reported`
+- `an older event that arrives together with the newer one does not roll the row back`
+- `an event that arrives twice in one batch is reported once`
+- `a live change to a row with an unsynced edit goes to the resolver: remote priority takes it and drops the edit`
+- `a live change to a row with an unsynced edit goes to the resolver: last write wins takes a newer remote edit`
+- `a live change to a row with an unsynced edit goes to the resolver: last write wins keeps a newer local edit and the next sync uploads it`
+- `an edit this device has already overruled, arriving late over the feed, is not uploaded again over a newer row`
+
+## sync.scale: A long time offline
+
+Suite: `datum_test/lib/src/large_queue_conformance.dart`
+
+Runs on the in-memory store, Hive files and a SQLite file.
+
+- `20,000 operations queued offline upload in one sync, each once and in order: nothing left pending, remote equal to local, creates and deletes 100 to a call`
+
 ## sync.clock: Vector clocks
 
 Suite: `datum/test/integration/collaborative_editor_test.dart`
@@ -238,6 +271,7 @@ Suite: `datum/test/integration/local_server_integration_test.dart`
 - `corrupted JSON response surfaces as SerializationException; recovery works`
 - `401 pauses sync with the op untouched; signing back in resumes and pushes it`
 - `syncAfterWriteDelay: a burst of local writes uploads in one debounced sync, no sync call`
+- `a write whose answer is lost is sent again under the same key and applied once`
 - `429 with Retry-After: the op is retried by itself, no sooner than the server asked`
 - `a throttled pull (429 + Retry-After) fails the cycle and is retried once the wait is over`
 - `403 parks the op (never drops it); retry re-arms it`
@@ -301,7 +335,7 @@ Suite: `datum_test/lib/src/crash_recovery_conformance.dart`
 
 Suite: `datum_test/lib/src/convergence_fuzz.dart`
 
-Runs with several seeds and device counts; the test name is a template.
+Three seeds each of: full pulls and the cursor feed with last write wins; remote priority pulling first and pushing first; last write wins pushing first (in-memory store). Hive files and SQLite files run the default and remote priority pushing first. 300 random creates, edits and deletes on three devices per run; the test name is a template.
 
 - `$devices devices converge after $rounds rounds of random ops (seed $scenarioSeed)`
 
@@ -342,6 +376,8 @@ Sync status, health, metadata, next sync time and metrics are `signals_core` sig
 
 - `the status, health, metadata and next sync time of a manager are signals that follow the engine`
 - `Datum exposes its metrics, the statuses of its users and the health of every manager as signals`
+- `the whole signals library comes with the package, next to the engine`
+- `the signals observer is removed when the engine starts, unless the config keeps it`
 
 ## state.streams: The same state as streams
 
@@ -371,6 +407,14 @@ Suite: `datum/example/test/features/paint/paint_canvas_test.dart`
 
 - `the sheet has the same 2:3 shape on a phone, a tablet and an unfolded foldable, so a drawing made on one is whole on the others`
 
+## device.auto: On a device, automated
+
+Suite: `datum/example/integration_test/sync_on_device_test.dart`
+
+Drives the real app on a simulator or emulator against the local Supabase stack; a second client on the same account plays the other device. `flutter test integration_test/sync_on_device_test.dart -d <device> --dart-define=SUPABASE_URL=... --dart-define=SUPABASE_ANON_KEY=...` (an Android emulator needs `adb reverse tcp:54321 tcp:54321`). It checks: signing in; a task made on the device is on screen at once and uploaded by exactly one sync cycle (`Task sync N ms ↑1` stays in the strip); an edit, a new task and a delete made by the other device show up with no sync cycle (`Task live ↓1`); nothing is queued, no conflict is reported; ticking the task uploads once more on top of the other edit. Skipped without the defines.
+
+- `on a device: an edit made here uploads in one sync, and edits made elsewhere arrive live`
+
 ## backend.supabase: Against a real Supabase (Postgres, Auth, Realtime)
 
 Suite: `datum/example/test/live/supabase_local_sync_test.dart`
@@ -382,8 +426,9 @@ Needs the local Supabase stack: `flutter test test/live/supabase_local_sync_test
 
 ## device: Checked by hand on running devices
 
-Not automated, and not needed to trust the rules above: every item has an
-automated counterpart (named in brackets). Done on 2026-11-27 with the
+Done by hand next to the automated run above (`device.auto`), and not needed
+to trust the rules: every item has an automated counterpart (named in
+brackets). Done on 2026-11-27 with the
 example app on an iOS simulator and two Android emulators (one phone, one
 foldable) against the local Supabase stack. The simulator's app was upgraded
 in place and kept its data (2 tasks, 6 paintings); the emulators got a fresh
@@ -392,14 +437,14 @@ install. All three then signed in to one new account.
 - A task created on the phone shows on the other two without a manual sync,
   and so does ticking it on the foldable. The timing strip moves on all
   three: `Task sync 36 ms ↑1` on the editing device, `Task live ↓1 · 8 ms to
-  apply · 246 ms after the edit` on a receiver. [`ui.strip`,
+  apply · 246 ms after the edit` on a receiver. [`device.auto`, `ui.strip`,
   `backend.supabase`]
 - One edit is one sync cycle. The app log of the editing device shows a
   single cycle (`Synced: 1`), started 4 ms after the tap. This check found
   two faults, both fixed: the debounced after-write sync ran a second, empty
   cycle whenever the first one took longer than its delay, and the app
-  probed the internet for about 400 ms before every sync. [`sync.http`,
-  "syncAfterWriteDelay"]
+  probed the internet for about 400 ms before every sync. [`device.auto`,
+  `sync.http` "syncAfterWriteDelay"]
 - Offline, then back: with the phone's network switched off, an edit there
   is saved, marked as waiting to upload, and no sync runs. Switching the
   network on uploads it without a tap (`Task sync 61 ms ↑1`), and the other

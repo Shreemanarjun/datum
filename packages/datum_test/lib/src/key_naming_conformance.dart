@@ -5,11 +5,8 @@ import 'in_memory_remote_adapter.dart';
 import 'sync_stack_conformance.dart' show TestConnectivityChecker;
 
 /// An entity whose map spells its keys in snake_case (`user_id`,
-/// `is_deleted`), as `datum_generator` output does. Adapters must take the
-/// owner and id from the entity, never from a hard-coded map key.
-///
-/// [note] is a device-only field: it is in the local map only. A local
-/// adapter with a fixed schema needs a nullable text column `note` for it.
+/// `is_deleted`), as `datum_generator` output does. [note] is a device-only
+/// field: a fixed-schema local adapter needs a nullable text column for it.
 class SnakeKeyedEntity extends DatumEntity {
   SnakeKeyedEntity(this.id, this.userId, this.name, {this.version = 1, this.isDeleted = false, DateTime? modifiedAt, this.note})
       : modifiedAt = modifiedAt ?? DateTime.utc(2026);

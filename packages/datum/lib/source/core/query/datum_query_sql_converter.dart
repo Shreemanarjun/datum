@@ -107,8 +107,7 @@ String _conditionSql(FilterCondition condition, _SqlCtx ctx) => switch (conditio
     };
 
 String _filterSql(Filter filter, _SqlCtx ctx) {
-  // Assuming field names are safe and don't need escaping here.
-  // In a production adapter, you might want to validate field names.
+  // Field names are assumed safe: they are not escaped or validated here.
   final field = '"${filter.field}"';
   final operator = _sqlOperator(filter.operator, ctx.dialect);
 
@@ -138,9 +137,7 @@ String _filterSql(Filter filter, _SqlCtx ctx) {
 }
 
 /// The left-hand expression, bound value and ESCAPE clause for a scalar
-/// filter. LIKE values are LITERALS (the in-memory matcher uses
-/// String.contains), so their `%`/`_` are escaped rather than acting as
-/// wildcards.
+/// filter. LIKE values are literals: their `%`/`_` are escaped.
 ({String expression, Object? value, String escape}) _scalarOperand(
   Filter filter,
   String field,

@@ -76,9 +76,8 @@ void main() {
     expect(await manager.read('r2', userId: 'u1'), isNull, reason: 'a row deleted twice in a few seconds stays deleted here too');
     expect(live, hasLength(5));
 
-    // This device's own writes are not received changes: neither the local
-    // store's echo of them, nor the feed returning them with the timestamp
-    // in UTC and at the server's precision.
+    // This device's own writes are not received changes, whether echoed by
+    // the local store or returned by the feed with a UTC timestamp.
     progress.clear();
     final mine = TestEntity.create('mine', 'u1', 'mine').copyWith(modifiedAt: DateTime.now());
     expect(mine.modifiedAt.isUtc, isFalse);
@@ -181,8 +180,7 @@ void main() {
     }
 
     // 4. Two unsynced edits here (version 5) against one edit elsewhere
-    //    (version 4): the lower version is still news, not a late event,
-    //    because it is past the version the local edits started from.
+    //    (version 4): still news, as it is past the local edits' base version.
     final (twice, twiceFeed, twiceConflicts) = await synced(RemotePriorityResolver<TestEntity>());
     await twice.push(item: row('mine', 4, minute: 5), userId: 'u1');
     await twice.push(item: row('mine again', 5, minute: 6), userId: 'u1');

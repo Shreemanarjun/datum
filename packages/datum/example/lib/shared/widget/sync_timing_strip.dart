@@ -5,14 +5,9 @@ import 'package:example/shared/widget/parked_ops_banner.dart';
 import 'package:flutter/material.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 
-/// Live strip of the latest sync activity per entity type, newest first, on
-/// every screen:
-///
-/// - `Task sync 82 ms ↑1 ↓240 B`: a sync cycle this device ran, how long it
-///   took, what it uploaded and how much it downloaded;
-/// - `Task live ↓1 · 6 ms to apply · 410 ms after the edit`: changes another
-///   device made, received over realtime. No sync cycle runs for those, so
-///   they are reported separately.
+/// Live strip of the latest sync activity per entity type, newest first:
+/// sync cycles this device ran (`Task sync 82 ms ↑1 ↓240 B`) and changes
+/// received over realtime (`Task live ↓1 · 6 ms to apply`).
 class SyncTimingStrip extends StatefulWidget {
   const SyncTimingStrip({super.key});
 

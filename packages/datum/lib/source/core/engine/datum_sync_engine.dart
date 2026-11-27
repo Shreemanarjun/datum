@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:collection/collection.dart';
 import 'package:datum/source/adapter/adapter_capabilities.dart';
+import 'package:datum/source/adapter/write_context.dart';
 import 'package:datum/source/adapter/local_adapter.dart';
 import 'package:datum/source/adapter/remote_adapter.dart';
 import 'package:datum/source/config/datum_config.dart';
@@ -115,6 +116,7 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
     DatumSyncScope? scope,
   }) async {
     final generatedEvents = <DatumSyncEvent<T>>[];
+    _queuedView = null;
     final snapshot = statusSignal.peek();
     if (!await connectivityChecker.isConnected && !force) {
       logger.warn('Sync skipped for user $userId: No internet connection.');
@@ -194,8 +196,7 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
 
       final result = await _cycleResult(userId, stopwatch, totals);
 
-      // The manager might have been disposed during the sync operation.
-      // The final status is idle: 'completed' is a transient event, not a state.
+      // The final status is idle: 'completed' is an event, not a state.
       _emitStatus(
         (s) => s.copyWith(
           status: DatumSyncStatus.idle,
@@ -222,9 +223,7 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
     int snapshotPending,
   ) async {
     final forced = options?.forceFullSync == true;
-    // A push-only cycle with an empty queue has nothing to do — skip before
-    // the metadata round-trips and the end-of-cycle rehash/metadata write.
-    // (Datum.synchronize runs a push-only pass over every manager.)
+    // Push-only with an empty queue: skip before the metadata round-trips.
     if (_directionOf(options) == SyncDirection.pushOnly && pendingAtStart == 0 && !forced) {
       logger.debug('Push-only sync for user $userId skipped: no pending operations.');
       return DatumSyncResult<T>.skipped(userId, 0, reason: 'No pending operations to push');
@@ -236,19 +235,12 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
       return null;
     }
 
-    // An incremental pull asks the server itself what changed since this
-    // device's position: one cheap request, and the authority. The metadata
-    // comparison below relies on a beacon that only Datum clients write, at
-    // the end of a cycle — a writer that was killed before that, or any
-    // other writer, leaves it unchanged, and devices that trusted it would
-    // show old data until their next local change.
+    // An incremental pull asks the server what changed. The metadata beacon
+    // below is written only by Datum clients, so other writers leave it stale.
     if (_pullsIncrementally(options, scope)) return null;
 
-    // Fetch local and remote metadata to determine if a sync is necessary.
-    // This pre-check is an OPTIMIZATION — if the metadata fetch fails (e.g. a
-    // transient network blip on the remote call), degrade to running the sync
-    // rather than failing the whole cycle before it even started; the actual
-    // push/pull phases have their own retry/error handling.
+    // This pre-check is only an optimization: if the metadata fetch fails,
+    // run the sync instead of failing the cycle.
     DatumSyncMetadata? localMetadata;
     DatumSyncMetadata? remoteMetadata;
     try {
@@ -257,9 +249,8 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
       logger.warn('Metadata pre-check failed for user $userId ($e); proceeding with a full sync.');
     }
 
-    // Compare relevant metadata fields for skipping. A scope is compared by
-    // the beacon value seen when this device last pulled THAT scope: the
-    // beacon says nothing about a scope that was never pulled.
+    // A scope is compared by the beacon seen when this device last pulled
+    // that scope: the beacon says nothing about a scope never pulled.
     final key = _scopeKey(scope);
     final metadataMatches = localMetadata != null &&
         remoteMetadata != null &&
@@ -294,10 +285,8 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
       SyncDirection.pushOnly => (pushed: await push(), pulled: 0),
       SyncDirection.pullOnly => (pushed: 0, pulled: await pull()),
     };
-    // The remote refused an upload because the row changed there (see
-    // [GuardedWriteCapable]). Settle it now instead of next cycle: read the
-    // row if this cycle has not done so since, let the resolver decide, and
-    // send what it decided.
+    // The remote refused an upload because the row changed there. Settle it
+    // now: pull the row, let the resolver decide, send the result.
     if (_refusedEntityIds.isEmpty || direction == SyncDirection.pushOnly) return first;
     final pulledAgain = direction == SyncDirection.pullThenPush ? await pull() : 0;
     return (pushed: first.pushed + await push(), pulled: first.pulled + pulledAgain);
@@ -327,10 +316,8 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
     );
   }
 
-  /// Reports a failed cycle and throws. When the manager was disposed
-  /// mid-sync the original error propagates unwrapped (no one will process
-  /// events); otherwise it is wrapped in [SyncExceptionWithEvents] so the
-  /// generated events (including the error event) reach the DatumManager.
+  /// Reports a failed cycle and throws. The error is wrapped in
+  /// [SyncExceptionWithEvents] unless the manager was disposed mid-sync.
   Never _failCycle(
     String userId,
     Object e,
@@ -389,9 +376,8 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
     _blockedEntityIds.clear();
     _retryAfter = null;
     final pending = await queueManager.getPending(userId);
-    // Parked ops stay queued, and nothing later for the same entity may
-    // overtake them. Deletes held back by `includeDeletes: false` hold their
-    // entity's later ops the same way.
+    // Parked ops, and deletes held back by `includeDeletes: false`, stay
+    // queued; nothing later for the same entity may overtake them.
     final holdDeletes = options?.includeDeletes == false;
     final held = {
       for (final op in pending)
@@ -473,7 +459,7 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
       'Processing operation: ${operation.type.name} for entity ${operation.entityId}',
     );
     try {
-      await _sendToRemote(operation);
+      await DatumWriteContext.run([operation.id], () => _sendToRemote(operation));
       await queueManager.dequeue(operation.id);
       if (statusSignal.disposed) return 0;
       statusSignal.set(
@@ -559,13 +545,8 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
     await queueManager.update(operation.copyWith(parkedError: e is DatumException ? e.message : '$e'));
     _blockedEntityIds.add(operation.entityId);
 
-    // Re-throw the exception. This is crucial for allowing execution
-    // strategies (like `ParallelStrategy` with `failFast: true`) to
-    // stop processing and immediately propagate the failure up to the
-    // main `synchronize` method's `try...catch` block.
-    // IMPORTANT: Wrap the raw error in SyncExceptionWithEvents before re-throwing.
-    // This ensures that when this code runs in an isolate, the main isolate
-    // receives the correctly typed exception, not just the raw `e`.
+    // Rethrown so a fail-fast execution strategy stops; wrapped so the typed
+    // exception also survives an isolate boundary.
     throw SyncExceptionWithEvents(e, stackTrace, generatedEvents);
   }
 
@@ -613,13 +594,25 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
             userId: operation.userId,
           );
         } on EntityNotFoundException catch (e) {
-          // If the entity doesn't exist on remote, the delete operation is successful
-          // (the goal is to ensure the entity doesn't exist remotely)
+          // Already gone on the remote: the delete has achieved its goal.
           logger.warn('Entity ${operation.entityId} not found on remote during delete - considering operation successful');
           // Log the error as requested by the test, but don't fail the operation
           logger.error('Operation ${operation.id} failed: $e', StackTrace.current);
         }
     }
+  }
+
+  /// Sends [batch] in one bulk call; returns the ids a guarded remote refused.
+  Future<Set<String>> _sendBatch(DatumSyncBatchOperation<T> batch) async {
+    switch (batch.type) {
+      case DatumOperationType.create:
+        return _createAll([for (final op in batch.operations) op.data!]);
+      case DatumOperationType.update:
+        await remoteAdapter.updateAll([for (final op in batch.operations) op.data!]);
+      case DatumOperationType.delete:
+        await remoteAdapter.deleteAll([for (final op in batch.operations) op.entityId], userId: batch.userId);
+    }
+    return const {};
   }
 
   /// Whether the remote checks [operation] before applying it: a create must
@@ -640,10 +633,8 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
     return const {};
   }
 
-  /// Leaves [operation] queued after the remote refused it: not a failure,
-  /// another device changed the row first. Nothing later for this entity may
-  /// overtake it, and the pull that follows gives both versions to the
-  /// resolver.
+  /// Leaves [operation] queued after the remote refused it because the row
+  /// changed there. Later ops for the entity wait; the next pull resolves it.
   void _refuse(DatumSyncOperation<T> operation) {
     logger.info('Upload of ${operation.entityId} refused: the row changed remotely since the edit started.');
     _refusedEntityIds.add(operation.entityId);
@@ -674,9 +665,8 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
     );
   }
 
-  /// Entities whose guarded upload the remote refused this cycle: the row
-  /// changed there since the edit started. The edit stays queued; the pull
-  /// that follows gives both versions to the resolver.
+  /// Entities whose guarded upload the remote refused this cycle. The edit
+  /// stays queued for the pull that follows to resolve.
   final Set<String> _refusedEntityIds = {};
 
   bool _isForced(DatumSyncOptions<T>? options) => options?.forceFullSync ?? false;
@@ -724,7 +714,7 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
     // Use streaming approach for large datasets to reduce memory usage.
     // Deletion detection needs the COMPLETE remote id set, so those cycles
     // must never use an incremental (delta) pull.
-    // A forced full sync re-reads everything too (its documented contract).
+    // A forced full sync re-reads everything too.
     final remoteItemsStream = _streamRemoteItems(userId, scope, allowDelta: !detectDeletions && !_isForced(options));
     final remoteBatch = <T>[];
     final seenRemoteIds = detectDeletions ? <String>{} : null;
@@ -855,11 +845,6 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
 
   /// The reserved key holding this device's pull state per [DatumSyncScope]
   /// inside sync metadata `customMetadata`: `{scope: {hash, cursor, since}}`.
-  ///
-  /// A pull position (cursor or watermark) and the "nothing changed" beacon
-  /// describe the rows that were asked for. Kept once per device, a sync of
-  /// a second scope started from the first scope's position and never read
-  /// the rows it had filtered out.
   static const String syncScopesKey = '__sync_scopes__';
 
   // ponytail: fixed cap; a dropped scope is read in full again. Make it a
@@ -908,13 +893,19 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
   /// per user until [_updateMetadata] persists them.
   final Map<String, String> _pendingCursors = {};
 
-  /// When this cycle's pull request started (this device's clock), staged per
-  /// user and persisted as [DatumSyncMetadata.serverTimestamp]. Taken BEFORE
-  /// the read, so rows written during a long cycle are re-read next time;
-  /// never from rows' `modifiedAt` — a writer whose clock runs ahead would push
-  /// the watermark past rows written later. Device-vs-server skew is covered by
-  /// `DatumConfig.deltaSyncOverlap` (servers should filter on received-at).
+  /// When this cycle's pull request started (the remote's clock when it
+  /// reports one, else this device's), per user; persisted as
+  /// [DatumSyncMetadata.serverTimestamp]. Taken before the read, so rows
+  /// written during a long cycle are read again next time.
   final Map<String, DateTime> _pendingServerWatermarks = {};
+
+  /// The remote's clock, when it reports one: its received-at times cannot
+  /// be compared with this device's clock.
+  Future<DateTime?> _remoteNow() async {
+    final remote = remoteAdapter;
+    // No promotion: DeltaSyncCapable is not a RemoteAdapter subtype.
+    return remote is DeltaSyncCapable<T> ? (remote as DeltaSyncCapable<T>).remoteNow() : null;
+  }
 
   /// Drops pull state staged by an aborted cycle. A cursor or watermark whose
   /// items were never fully applied locally must not be persisted by a later
@@ -926,7 +917,7 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
 
   // Stream remote items instead of loading all at once
   Stream<T> _streamRemoteItems(String userId, DatumSyncScope? scope, {bool allowDelta = false}) async* {
-    final pullStartedAt = DateTime.now();
+    final pullStartedAt = await _remoteNow() ?? DateTime.now();
     final allItems = await _fetchRemoteItems(userId, scope, allowDelta: allowDelta);
     // Max across multiple pulls in one cycle.
     _pendingServerWatermarks[userId] = _later(_pendingServerWatermarks[userId], pullStartedAt)!;
@@ -968,9 +959,7 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
   Future<List<T>?> _fetchIncremental(String userId, DatumSyncScope? scope) async {
     final remote = remoteAdapter;
     if (remote is CursorSyncCapable<T>) {
-      // Cursor-based incremental pull — the generalized (v2) path. A null
-      // cursor means "from the beginning", so even the first sync goes
-      // through the feed; the returned cursor persists via sync metadata.
+      // A null cursor means "from the beginning": the first sync uses the feed.
       final cursor = _pullState(await localAdapter.getSyncMetadata(userId), _scopeKey(scope)).cursor;
       logger.info('Cursor pull for user $userId (cursor: ${cursor ?? '<start>'}).');
       return _readFeed(remote as CursorSyncCapable<T>, cursor, userId, scope);
@@ -980,9 +969,8 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
     // sync stamp; null when this scope was never pulled (read it in full).
     final watermark = _pullState(await localAdapter.getSyncMetadata(userId), _scopeKey(scope)).since;
     if (watermark == null) return null;
-    // Incremental pull: only rows modified since the watermark, widened by
-    // the configured overlap to tolerate clock skew. Re-delivered rows are
-    // dropped by the strictly-newer check, so the overlap is idempotent.
+    // The overlap tolerates clock skew; rows delivered again are dropped by
+    // the strictly-newer check.
     final since = watermark.subtract(config.deltaSyncOverlap);
     logger.info('Delta pull for user $userId: entities modified since $since.');
     return (remote as DeltaSyncCapable<T>).readSince(since, userId: userId, scope: scope);
@@ -1002,9 +990,8 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
         // not store it (fresh devices skip the remote's deletion history).
         null when remoteItem.isDeleted => null,
         null => toCreate,
-        // Equal versions must not produce redundant update() calls, spurious
-        // change events and sync loops. Concurrent edits already went to the
-        // resolver.
+        // Strictly newer only: an equal version would cause a redundant
+        // update, a change event and a sync loop.
         final T local when _isRemoteStrictlyNewer(local, remoteItem) => toUpdate,
         _ => null,
       };
@@ -1030,15 +1017,10 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
     return remote.modifiedAt.millisecondsSinceEpoch > local.modifiedAt.millisecondsSinceEpoch;
   }
 
-  /// Whether a pulled row must leave the local one alone. A local hard delete
-  /// still waiting to upload is not resurrected. And a remote row that has
-  /// not moved past the version this device's unsynced edit started from is
-  /// not news: the local row is ahead of it and will be pushed. (Treating
-  /// that as a conflict let a remote-priority resolver throw the edit away.)
-  ///
-  /// From a live feed, a row older than the local one is left alone too: it
-  /// may only be a late event, and says nothing about what the server holds
-  /// now. (A pull does say that, and its older row is a conflict.)
+  /// Whether a pulled row must leave the local one alone: a local hard delete
+  /// is waiting to upload, or the remote row has not moved past the version
+  /// the unsynced local edit started from. From a live feed, a row older than
+  /// the local one is left alone too (it may be a late event).
   bool _keepsLocal(T? local, T remote, _PullContext<T> pull) {
     final queued = pull.queued[remote.id] ?? const [];
     if (local == null) return queued.isNotEmpty;
@@ -1047,11 +1029,9 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
     return pull.live && remote.version < local.version;
   }
 
-  /// Drops the queued edits of [remote]'s row that have evidently been
-  /// uploaded already: the remote row is exactly the result of one of them,
-  /// so it and the edits before it arrived, and only their acknowledgement
-  /// was lost (a crash, a dropped connection). Without this, a remote that
-  /// guards writes would refuse the replay as stale for ever.
+  /// Drops the queued edits of [remote]'s row that were already uploaded:
+  /// the remote row is the result of one of them, so only the acknowledgement
+  /// was lost. A guarded remote would refuse the replay as stale.
   Future<void> _dropDelivered(_PullContext<T> pull, T remote) async {
     final queued = pull.queued[remote.id];
     if (queued == null) return;
@@ -1067,28 +1047,44 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
   bool _isSameRow(T? a, T b, String userId) => a != null && a.version == b.version && conflictDetector.detect(localItem: a, remoteItem: b, userId: userId) == null;
 
   /// Whether a detected difference is only the remote being ahead of a row
-  /// this device has no unsynced edit of. Nothing was edited here, so there
-  /// is nothing to resolve: the newer row is simply taken.
-  ///
-  /// Rows carrying vector clocks are judged by those instead, and a row
-  /// owned by another user is never taken.
+  /// with no unsynced local edit: the newer row is taken without a resolver.
+  /// Rows with vector clocks are judged by those; another user's row is
+  /// never taken.
   bool _isFastForward(DatumConflictContext context, T? local, T remote, _PullContext<T> pull) {
     if (local == null || context.type == DatumConflictType.userMismatch) return false;
     final clocked = local.vectorClock != null && remote.vectorClock != null;
     return !clocked && remote.version > local.version && !pull.queued.containsKey(remote.id);
   }
 
-  /// Screens rows received from the remote change feed by the rules of a
-  /// pull. A row that competes with an unsynced local edit is resolved here.
-  /// A row that is identical to, older than, or the starting point of what
-  /// this device has is dropped (feeds repeat and reorder events). Returns
-  /// the rows to save as they are (new, or newer than a local row with
-  /// nothing unsynced) and the conflict events the screening produced.
-  Future<({List<T> toSave, List<DatumSyncEvent<T>> events})> screenRemoteChanges(String userId, List<T> items) async {
+  /// Screens rows from the remote change feed by the rules of a pull:
+  /// resolves rows that compete with an unsynced local edit and drops repeats
+  /// and late events. Returns the rows to save as they are and the conflict
+  /// events produced.
+  Future<({List<T> toSave, List<DatumSyncEvent<T>> events, bool needsPull})> screenRemoteChanges(String userId, List<T> items) async {
     final events = <DatumSyncEvent<T>>[];
-    final sorted = await _sortRemoteBatch(items, userId, null, events, 0, 0, live: true);
-    return (toSave: [...sorted.toCreate, ...sorted.toUpdate], events: events..removeWhere((e) => e is DatumSyncProgressEvent<T>));
+    final undecided = <String>{};
+    final sorted = await _sortRemoteBatch(items, userId, null, events, 0, 0, undecided: undecided);
+    return (toSave: [...sorted.toCreate, ...sorted.toUpdate], events: events..removeWhere((e) => e is DatumSyncProgressEvent<T>), needsPull: undecided.isNotEmpty);
   }
+
+  /// The queue by entity, loaded once and again only after it changed: a
+  /// pull asks for it with every batch of rows.
+  Future<Map<String, List<DatumSyncOperation<T>>>> _queuedByEntity(String userId) async {
+    final revision = queueManager.revision;
+    final view = _queuedView;
+    if (view != null && view.userId == userId && view.revision == revision) return view.byEntity;
+    final byEntity = (await queueManager.getPending(userId)).groupListsBy((op) => op.entityId);
+    _queuedView = (userId: userId, revision: revision, byEntity: byEntity);
+    return byEntity;
+  }
+
+  ({String userId, int revision, Map<String, List<DatumSyncOperation<T>>> byEntity})? _queuedView;
+
+  /// Whether a row from a feed has to wait for a pull: it has the local
+  /// row's version but other content, and nothing is queued here. The event
+  /// cannot say whether it is the remote's current state or a late one.
+  bool _waitsForPull(DatumConflictContext? conflict, T? local, T remote, _PullContext<T> pull) =>
+      pull.live && conflict != null && local != null && local.version == remote.version && !pull.queued.containsKey(remote.id);
 
   // Process a batch of remote items
   Future<int> _processRemoteBatch(
@@ -1113,21 +1109,22 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
     List<DatumSyncEvent<T>> generatedEvents,
     int processedCount,
     int cumulativeBytesSoFar, {
-    bool live = false,
+    // Given for rows from a live feed: collects the ones only a pull can
+    // decide (see [_waitsForPull]).
+    Set<String>? undecided,
   }) async {
     int batchBytes = 0;
     // Non-conflicting writes are applied in bulk by the caller so adapters
     // with native batching (e.g. one SQLite transaction) commit once per batch.
     final toCreate = <T>[];
     final toUpdate = <T>[];
-    final queued = await queueManager.getPending(userId);
     final pull = (
       userId: userId,
       events: generatedEvents,
       resolver: options?.conflictResolver ?? conflictResolver,
       resolve: options?.resolveConflicts ?? true,
-      queued: queued.groupListsBy((op) => op.entityId),
-      live: live,
+      queued: await _queuedByEntity(userId),
+      live: undecided != null,
     );
 
     // Get local items for this batch only
@@ -1148,15 +1145,15 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
         userId: userId,
       );
 
+      if (_waitsForPull(context, localItem, remoteItem, pull)) {
+        undecided?.add(remoteItem.id);
+        continue;
+      }
       if (context != null && !_isFastForward(context, localItem, remoteItem, pull)) {
         await _resolvePulledConflict(pull, context, localItem, remoteItem);
         continue;
       }
 
-      // A new item is created. An existing one with no detected conflict is
-      // applied only if the remote is *actually* newer — equal versions must
-      // not produce redundant update() calls, spurious change events and sync
-      // noise/loops. Concurrent edits were already routed to the resolver.
       final target = _pullTarget(localItem, remoteItem, toCreate, toUpdate);
       if (target == null) {
         logger.debug('Skipping remote update for ${remoteItem.id}: local is newer or identical.');
@@ -1165,11 +1162,9 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
         batchBytes += jsonEncode(remoteItem.toDatumMap()).length;
       }
 
-      // Note: syncedCount is not incremented for pull operations in the global sync result
-      // as per the design where only push operations contribute to the global synced count
+      // Only pushes count toward the result's syncedCount.
 
-      // Emit progress event less frequently to reduce allocations
-      // Only emit every N items or when batch is complete
+      // Progress is emitted every N items to reduce allocations.
       final currentTotal = processedCount + i + 1;
       if (currentTotal % config.progressEventFrequency == 0 || i == remoteBatch.length - 1) {
         _record(
@@ -1249,16 +1244,12 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
 
     switch (resolution.strategy) {
       case DatumResolutionStrategy.takeLocal:
-        // Local wins, but the remote copy is still divergent: queue a push
-        // of the winning local state so the remote converges. Previously
-        // nothing was propagated, so the very same conflict re-fired on
-        // every subsequent sync and the winner never reached other devices.
+        // Local wins, but the remote still differs: queue a push of the
+        // winner so the remote converges.
         final winner = resolution.resolvedData ?? localItem;
         if (winner != null) await _queueWinner(pull, winner, remoteItem.version);
       case DatumResolutionStrategy.takeRemote:
-        // Honor a resolver-transformed value (`useRemote(tweaked)`); the raw
-        // remoteItem was previously written unconditionally, silently
-        // discarding resolvedData.
+        // The resolver may have transformed the value (`useRemote(tweaked)`).
         await _replaceLocal(resolution.resolvedData ?? remoteItem, localItem);
         hashCache.invalidate(pull.userId);
         // The losing local ops must not push over the winner afterwards.
@@ -1308,10 +1299,8 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
     }
   }
 
-  /// Makes [winner] the one thing queued for its row: the edits queued
-  /// before were made against a remote row that has since changed (a guarded
-  /// remote would refuse them again), and the winner already holds their
-  /// outcome.
+  /// Makes [winner] the only thing queued for its row: the earlier edits
+  /// were made against a remote row that has since changed.
   Future<void> _queueWinner(_PullContext<T> pull, T winner, int remoteVersion) async {
     await _dropQueued(pull, winner.id);
     await _enqueueResolutionPush(pull.userId, winner, baseVersion: remoteVersion);
@@ -1323,11 +1312,15 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
   /// [baseVersion] is the remote version the resolver saw: while the remote
   /// stays there, the queued winner is not in conflict with it again.
   Future<void> _enqueueResolutionPush(String userId, T item, {int? baseVersion}) async {
+    // One queued winner per row: a repeat resolution replaces the last.
+    for (final op in [...?(await _queuedByEntity(userId))[item.id]]) {
+      if (op.id.startsWith('conflict-')) await queueManager.dequeue(op.id);
+    }
     final payload = item.toDatumMap(target: MapTarget.remote);
     await queueManager.enqueue(DatumSyncOperation<T>(
-      // Stable per entity: a repeat resolution replaces the queued push
-      // instead of piling up another one each pull.
-      id: 'conflict-${item.id}',
+      // A new id each time: its idempotency key must not match an earlier
+      // upload of the same row.
+      id: 'conflict-${item.id}-${DateTime.now().microsecondsSinceEpoch}',
       userId: userId,
       entityId: item.id,
       entityTable: T.toString(),
@@ -1379,8 +1372,7 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
           observer.onConflictResolved(resolution.copyWithNewType<DatumEntityInterface>());
         }
       case DatumSyncErrorEvent<T>():
-        // There's no specific `onSyncError` in the observer; it is treated as
-        // `onSyncEnd` so both local and global observers learn the sync ended.
+        // Observers have no `onSyncError`: an error is reported as `onSyncEnd`.
         final errorResult = DatumSyncResult<T>.fromError(event.userId, event.error);
         _eachObserver((o) => o.onSyncEnd(errorResult));
       case _:
@@ -1419,8 +1411,7 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
       final stagedCursor = pulledRemote ? _pendingCursors.remove(userId) : null;
       final stagedWatermark = pulledRemote ? _pendingServerWatermarks.remove(userId) : null;
       // A scoped pull read only part of the data: it records its own
-      // position and leaves the unscoped one (the metadata's own fields)
-      // describing the last full reconciliation.
+      // position and leaves the unscoped one as it is.
       final reconciledAll = pulledRemote && scopeKey.isEmpty;
       // Monotonic: overlap re-deliveries can carry older stamps.
       final serverTimestamp = _later(existingMetadata?.serverTimestamp, stagedWatermark);
@@ -1523,11 +1514,8 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
     }
   }
 
-  /// The local store's order-independent content hash and item count.
-  ///
-  /// Reuses the cached value when no write chokepoint invalidated it since the
-  /// last computation — the common idle auto-sync cycle then skips both the
-  /// O(n) readAll and the O(n) rehash.
+  /// The local store's order-independent content hash and item count, cached
+  /// until a write invalidates it.
   Future<({String hash, int count})> _contentHash(String userId) async {
     final cached = config.enableMetadataHashCache ? hashCache.peek(userId) : null;
     if (cached != null) return cached;
@@ -1626,18 +1614,7 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
     );
 
     try {
-      var refused = const <String>{};
-      switch (batch.type) {
-        case DatumOperationType.create:
-          final entities = batch.operations.map((op) => op.data!).toList();
-          refused = await _createAll(entities);
-        case DatumOperationType.update:
-          final entities = batch.operations.map((op) => op.data!).toList();
-          await remoteAdapter.updateAll(entities);
-        case DatumOperationType.delete:
-          final ids = batch.operations.map((op) => op.entityId).toList();
-          await remoteAdapter.deleteAll(ids, userId: batch.userId);
-      }
+      final refused = await DatumWriteContext.run([for (final op in batch.operations) op.id], () => _sendBatch(batch));
 
       for (final op in batch.operations) {
         if (refused.contains(op.entityId)) {
@@ -1662,16 +1639,8 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
         stackTrace,
       );
 
-      // A batch call is all-or-nothing from the adapter's perspective, but
-      // its operations are NOT: one already-deleted id (EntityNotFound) or
-      // one rejected entity must not discard siblings that were never
-      // individually attempted. Re-run each operation through the single-op
-      // path, which has the full semantics: EntityNotFound tolerance for
-      // deletes, update→create conversion, per-op retry accounting, and the
-      // per-entity ordering barrier. A permanently failed op is parked and
-      // counted (failedOperations) inside that path; the CYCLE still
-      // completes so its result carries failedCount > 0 — the contract the
-      // metrics layer builds on.
+      // One bad operation must not discard its siblings: re-run each through
+      // the single-op path, which parks and counts a permanent failure.
       return _processIndividually(batch, generatedEvents);
     }
   }
@@ -1721,8 +1690,7 @@ typedef _PullContext<T extends DatumEntityInterface> = ({
 });
 
 /// The version a row's queued edits started from (the oldest one's base);
-/// null when any of them does not know: a create, or an operation queued by
-/// a build that did not record it.
+/// null when any of them has none (a create, or an op from an older build).
 int? _baseVersion(List<DatumSyncOperation> queued) {
   int? base;
   for (final op in queued) {
@@ -1751,7 +1719,9 @@ Map<String, dynamic>? _withoutCursor(Map<String, dynamic>? custom) {
 }
 
 /// Whether [op] may join a batch whose last operation is [last]: same type
-/// and user, and not a delta (patch) update.
-bool _canBatchWith<T extends DatumEntityInterface>(DatumSyncOperation<T> last, DatumSyncOperation<T> op) => op.type == last.type && op.userId == last.userId && (op.type != DatumOperationType.update || (op.delta?.isEmpty ?? true));
+/// and user, and neither is a delta (patch) update.
+bool _canBatchWith<T extends DatumEntityInterface>(DatumSyncOperation<T> last, DatumSyncOperation<T> op) => op.type == last.type && op.userId == last.userId && !_isPatch(op) && !_isPatch(last);
+
+bool _isPatch(DatumSyncOperation<Object?> op) => op.type == DatumOperationType.update && (op.delta?.isNotEmpty ?? false);
 
 DatumSyncOperation<T> _collapseBatch<T extends DatumEntityInterface>(List<DatumSyncOperation<T>> batch) => batch.length == 1 ? batch.first : DatumSyncBatchOperation<T>(operations: batch);

@@ -1,11 +1,8 @@
 import 'package:equatable/equatable.dart';
 
 /// One row of a store's migration history: a migration step that was applied
-/// to it, or that failed and was rolled back.
-///
-/// Adapters persist these (`LocalAdapter.recordMigration`) next to the data,
-/// so a production store can always answer "which migrations ran here, when,
-/// over how many rows, and did any fail?".
+/// to it, or that failed and was rolled back. Adapters persist these next to
+/// the data (`LocalAdapter.recordMigration`).
 class MigrationRecord extends Equatable {
   const MigrationRecord({
     required this.name,

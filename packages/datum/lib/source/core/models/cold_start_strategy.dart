@@ -7,8 +7,7 @@ enum ColdStartStrategy {
   fullSync,
 
   /// Sync on cold start when the last cold-start sync is older than
-  /// `syncThreshold`. The cycle is a normal one: skipped when nothing
-  /// changed, incremental when the remote adapter supports it.
+  /// `syncThreshold`, with a normal (not forced) cycle.
   adaptive,
 
   /// Only sync changes since last successful sync

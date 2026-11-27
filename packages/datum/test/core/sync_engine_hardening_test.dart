@@ -237,9 +237,7 @@ void main() {
       final first = await manager.synchronize('u1');
       expect(first.conflictsResolved, 1);
       expect((await manager.read('e1', userId: 'u1'))?.name, 'merged');
-      // Pull first (the default): the merged winner is uploaded in the same
-      // cycle. (Previously nothing was queued at all, so the remote never
-      // converged and the merge re-fired every sync.)
+      // Pull first (the default): the winner is uploaded in the same cycle.
       expect(first.pendingOperations, isEmpty);
       expect((await remote.read('e1', userId: 'u1'))?.name, 'merged', reason: 'remote must converge on the merged value');
 
@@ -247,8 +245,7 @@ void main() {
       expect(second.conflictsResolved, 0, reason: 'the same conflict must not re-fire forever');
 
       // Push first: the winner is found after this cycle's upload, so it
-      // waits for the next one.
-      // (Forced: the rows below are written behind the engine's back.)
+      // waits for the next one. Forced: the rows below bypass the engine.
       const pushFirst = DatumSyncOptions<TestEntity>(direction: SyncDirection.pushThenPull, forceFullSync: true);
       await local.update(TestEntity(id: 'e1', userId: 'u1', name: 'local-again', value: 1, modifiedAt: DateTime(2032), createdAt: DateTime(2024), version: 9));
       remote.addRemoteItem('u1', TestEntity(id: 'e1', userId: 'u1', name: 'remote-again', value: 10, modifiedAt: DateTime(2032, 2), createdAt: DateTime(2024), version: 9));

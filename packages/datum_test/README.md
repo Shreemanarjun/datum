@@ -45,6 +45,8 @@ If your remote adapter mixes in `DeltaSyncCapable`, its `readSince` contract (in
 - **`runConvergenceFuzzTests`** — seeded random multi-device workloads with random sync interleavings; after quiescence every replica must agree. Failure messages carry the seed for exact reproduction. (This suite found two real engine bugs on its first outing.)
 - **`runMigrationConformanceTests`** — the standard schema-migration chain over map-based or SQL executors: version stamping, fail-fast validation, rollback, resume, and relaunch run-once semantics.
 - **`measureAdapterPerformance` / `runAdapterPerformanceTests`** — self-verifying ops/sec report per CRUD phase, with optional minimum thresholds (report-only by default, so CI can't flake).
+- **`runLargeQueueConformanceTests`** — a long offline session: 20,000 queued creates, edits and deletes over 5,000 rows upload in one sync, each once and in order, within a time budget you set.
+- **`runScaleBenchSuite` / `runScaleMemoryGuardTest`** — 50,000 rows: time and resident memory of the bulk load, the reads and a full sync, and a test that fails when the peak resident memory grows past a ceiling you set.
 
 ## Integration harness
 

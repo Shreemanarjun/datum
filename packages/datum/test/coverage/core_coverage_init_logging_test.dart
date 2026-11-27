@@ -237,11 +237,20 @@ void main() {
         logger: logger,
         registrations: [
           DatumRegistration<TestEntity>(localAdapter: first, remoteAdapter: MockRemoteAdapter<TestEntity>(fromJson: TestEntity.fromJson)),
-          DatumRegistration<NonRelationalTestEntity>(localAdapter: second, remoteAdapter: MockRemoteAdapter<NonRelationalTestEntity>()),
+          DatumRegistration<NonRelationalTestEntity>(localAdapter: second, remoteAdapter: _GuardedRemote()),
         ],
       );
       expect(result.isSuccess(), isTrue);
       final log = sink.messages.join('\n');
+
+      // What two uploads at the same moment end as depends on the remote.
+      expect('🛡️  Overlapping uploads:'.allMatches(log), hasLength(2), reason: 'one per entity type');
+      expect(log, contains('Overlapping uploads: the last one stays unless rows carry a vector clock (the remote adapter is not GuardedWriteCapable)'));
+      expect(log, contains('Overlapping uploads: refused by the remote, then resolved'));
+      // And so does how much a pull has to read.
+      expect('📥 Pulls:'.allMatches(log), hasLength(2), reason: 'one per entity type');
+      expect(log, contains('Pulls: the whole table whenever something changed (the remote adapter is neither CursorSyncCapable nor DeltaSyncCapable)'));
+      expect(log, contains('Pulls: changes since the last sync (by timestamp)'));
 
       // The first entity type alone pulled nothing; the user pulled 4 KB.
       expect(log, contains('Total Data: ↑3.00 KB / ↓4.00 KB'));
@@ -295,4 +304,18 @@ void main() {
       expect(identical(second.getSuccess(), Datum.instance), isTrue);
     });
   });
+}
+
+class _GuardedRemote extends MockRemoteAdapter<NonRelationalTestEntity> with GuardedWriteCapable<NonRelationalTestEntity>, DeltaSyncCapable<NonRelationalTestEntity> {
+  @override
+  Future<List<NonRelationalTestEntity>> readSince(DateTime since, {String? userId, DatumSyncScope? scope}) => readAll(userId: userId, scope: scope);
+
+  @override
+  Future<Set<String>> createAllIfAbsent(List<NonRelationalTestEntity> entities) async => const {};
+
+  @override
+  Future<void> patchIfUnchanged({required String id, required Map<String, dynamic> delta, required int baseVersion, String? userId}) async {}
+
+  @override
+  Future<void> deleteIfUnchanged(String id, {required int baseVersion, String? userId}) async {}
 }

@@ -65,12 +65,8 @@ abstract interface class DatumEntityInterface {
   /// draft, a "seen" flag, a cached thumbnail path.
   ///
   /// The remote map (`toDatumMap(target: MapTarget.remote)`) must not contain
-  /// them and `diff` must not report them. In return the engine keeps their
-  /// values when a row arrives from the remote (a pull, a live change, a
-  /// conflict the remote wins), ignores them when it compares the two sides,
-  /// and saves an edit of only such fields locally without queueing an
-  /// upload. A row created from the remote starts with whatever the entity's
-  /// `fromMap` gives a missing key (usually null).
+  /// them and `diff` must not report them. The engine keeps their values when
+  /// a row arrives from the remote and never queues an upload for them.
   Set<String> get deviceOnlyFields;
 }
 

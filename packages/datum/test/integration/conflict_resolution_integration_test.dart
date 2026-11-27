@@ -21,9 +21,7 @@ void main() {
     final baseTime = DateTime(2023);
 
     // The row as last synced; `editedLocally` and `remoteEntity` are two
-    // edits of it made on different devices (same version, different
-    // content): a real conflict. A remote row that is merely ahead of an
-    // unedited local row is not one.
+    // edits of it on different devices (same version, different content).
     final localEntity = TestEntity(
       id: 'conflict-1',
       userId: userId,

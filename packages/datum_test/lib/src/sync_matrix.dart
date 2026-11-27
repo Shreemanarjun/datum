@@ -8,12 +8,9 @@ import 'local_sync_server.dart';
 import 'resource_conformance.dart';
 import 'sync_stack_conformance.dart';
 
-/// Runs [runSyncStackConformanceTests] for one local adapter against EVERY
-/// bundled remote: [InMemoryRemoteAdapter] (full pulls, strict 404s),
-/// [GuardedInMemoryRemoteAdapter] (the same, refusing edits of rows that
-/// changed since the edit started), [HttpRemoteAdapter] over
-/// [LocalSyncServer] (timestamp-delta pulls) and [CursorHttpRemoteAdapter]
-/// (cursor change feed). Per-entity fault injection is wired for all four.
+/// Runs [runSyncStackConformanceTests] for one local adapter against every
+/// bundled remote: [InMemoryRemoteAdapter], [GuardedInMemoryRemoteAdapter],
+/// [HttpRemoteAdapter] over [LocalSyncServer] and [CursorHttpRemoteAdapter].
 ///
 /// ```dart
 /// runSyncConformanceMatrix(

@@ -1,7 +1,6 @@
 // Pure-Dart SQLite adapter benchmarks (file database, real fsyncs).
 //   dart run benchmark/sqlite_benchmark.dart --runs 3,10
-// The src import keeps these runnable against older checkouts whose
-// datum_test barrel predates bench.dart (see tool/bench.sh).
+// The src import keeps it runnable on older checkouts (see tool/bench.sh).
 // ignore_for_file: implementation_imports, avoid_print, unnecessary_import, invalid_use_of_visible_for_testing_member
 import 'dart:io';
 

@@ -156,13 +156,9 @@ bool isRelationalEntity(dynamic element) {
   return false;
 }
 
-/// Best-effort set of the primary constructor's parameter names.
-///
-/// Used so generated constructor calls (`copyWithAll`, `fromMap`) never pass
-/// arguments for fields that are NOT constructor parameters — e.g. a `userId`
-/// assigned via `: userId = id` — which would produce invalid code (#26).
-/// Returns an empty set when it cannot be determined (analyzer version
-/// differences), in which case callers fall back to passing all fields.
+/// Best-effort set of the primary constructor's parameter names, so
+/// generated constructor calls never pass a field that is not a parameter
+/// (#26). Empty when it cannot be determined: callers then pass all fields.
 Set<String> constructorParamNames(dynamic element) {
   final ctors = _constructorsOf(element);
   if (ctors == null || ctors.isEmpty) return {};

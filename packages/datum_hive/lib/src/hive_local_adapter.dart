@@ -9,7 +9,7 @@ import 'package:meta/meta.dart';
 
 import 'hive_box_keys.dart';
 
-class HiveLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T> with SchemaFingerprintCapable {
+class HiveLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T> with SchemaFingerprintCapable, PendingQueueMigrationCapable {
   /// The name of the Hive box where entities of type `T` will be stored.
   final String entityBoxName;
 
@@ -21,8 +21,7 @@ class HiveLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T> w
   late final Box<Map<dynamic, dynamic>> entityBox;
 
   /// Pending sync operations keyed by operation id, each stored as
-  /// `{...op.toMap(), '_owner': userId, '_seq': int}`: add/replace/remove
-  /// are single-key writes; reads filter by owner and order by `_seq`.
+  /// `{...op.toMap(), '_owner': userId, '_seq': int}`.
   @protected
   late final Box<Map<dynamic, dynamic>> pendingOpsBox;
 
@@ -201,9 +200,8 @@ class HiveLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T> w
   /// on ties so it is strictly increasing within this instance.
   int _nextSeq() => _lastSeq = max(_lastSeq + 1, DateTime.now().microsecondsSinceEpoch);
 
-  /// The queue used to be one `List` per user in `<box>_pending_ops`, so every
-  /// enqueue/dequeue rewrote the whole list (O(n²) for n queued ops). Move any
-  /// such ops, in order, into the keyed queue and drop the legacy box.
+  /// Moves ops from the legacy per-user list box `<box>_pending_ops`, in
+  /// order, into the keyed queue and drops that box.
   Future<void> _migrateLegacyPendingOps() async {
     final legacyName = '${entityBoxName}_pending_ops';
     if (!await Hive.boxExists(legacyName)) return;
@@ -237,6 +235,20 @@ class HiveLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T> w
 
   @override
   Future<void> removePendingOperation(String operationId) => pendingOpsBox.delete(operationId);
+
+  @override
+  Future<List<Map<String, dynamic>>> getRawPendingOperations() async {
+    final rows = pendingOpsBox.values.toList()..sort((a, b) => (a[_seqKey] as int).compareTo(b[_seqKey] as int));
+    return [for (final row in rows) _normalizeMap(row)..remove(_ownerKey)..remove(_seqKey)];
+  }
+
+  @override
+  Future<void> overwriteRawPendingOperations(List<Map<String, dynamic>> operations) async {
+    final rows = {for (final op in operations) op['id']: {...op, _ownerKey: op['userId'], _seqKey: _nextSeq()}};
+    // Written before the stale ones go: a crash in between loses nothing.
+    await pendingOpsBox.putAll(rows);
+    await pendingOpsBox.deleteAll([for (final key in pendingOpsBox.keys) if (!rows.containsKey(key)) key]);
+  }
 
   @override
   Future<List<String>> getAllUserIds() async {

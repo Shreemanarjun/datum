@@ -77,9 +77,8 @@ String toDatumMapCode(List<FieldInfo> fields) {
       .toString();
 }
 
-// Fields the generated diff skips unless `@DatumField(diff: true)` says
-// otherwise. `isDeleted` is NOT here: a soft delete or restore pushed as an
-// update must register as a change, or the manager skips the save as a no-op.
+// Fields the generated diff skips unless `@DatumField(diff: true)`.
+// `isDeleted` is not here: a soft delete or restore must count as a change.
 const _diffExcluded = {
   'id',
   'userId',

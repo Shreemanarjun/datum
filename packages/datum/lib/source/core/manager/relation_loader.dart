@@ -158,8 +158,7 @@ typedef _InQuery = Future<List<DatumEntityInterface>> Function(
 );
 
 /// Groups dot-notation relation paths (e.g. 'posts.comments') by their
-/// top-level segment so each relation is fetched once; the values are the
-/// remaining sub-paths to recurse into (#22).
+/// top-level segment; the values are the remaining sub-paths (#22).
 Map<String, List<String>> _groupRelationPaths(List<String> relations) {
   final nested = <String, List<String>>{};
   for (final path in relations) {

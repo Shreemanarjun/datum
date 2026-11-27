@@ -75,29 +75,22 @@ mixin DeltaSyncCapable<T extends DatumEntityInterface> {
   /// Returns entities modified at or after [since], honoring [userId] and
   /// [scope] the same way `readAll` does.
   Future<List<T>> readSince(DateTime since, {String? userId, DatumSyncScope? scope});
+
+  /// The remote's current time, asked before each pull, or null when it
+  /// cannot tell. When given, the next pull's watermark is taken from it
+  /// instead of this device's clock.
+  Future<DateTime?> remoteNow() async => null;
 }
 
 /// The remote adapter can refuse a write when the row has changed since the
 /// writer last saw it (compare-and-set on the row's `version`).
 ///
-/// A remote that accepts every write lets two devices that upload edits of
-/// the same row, without having seen each other's, overwrite one another.
-/// The engine catches that on the device that pulls before it pushes, but
-/// not when the two syncs overlap. With this capability the second upload is
-/// refused whatever the timing or the sync direction: the engine keeps the
-/// edit queued, reads the row, and gives both versions to the conflict
-/// resolver.
-///
 /// The engine calls these instead of `create`, `patch`, `update` and
-/// `delete`: an edit of an existing row carries the version it started from
-/// (`DatumSyncOperation.baseVersion`), and a create must find no row. The
-/// check and the write must be one atomic step on the backend (e.g.
-/// `UPDATE ... WHERE version <= :base`, `INSERT ... ON CONFLICT DO NOTHING`).
+/// `delete`. The check and the write must be one atomic step on the backend
+/// (e.g. `UPDATE ... WHERE version <= :base`).
 mixin GuardedWriteCapable<T extends DatumEntityInterface> {
   /// Creates the [entities] whose ids do not exist yet and returns the ids
-  /// that already did; those rows are left as they are. (A row that turns
-  /// out to be this device's own earlier upload is recognized by the engine
-  /// on the pull that follows; any other is a conflict.)
+  /// that already did; those rows are left as they are.
   Future<Set<String>> createAllIfAbsent(List<T> entities);
 
   /// Applies [delta] (remote keys and formats; the whole row for a full
@@ -162,6 +155,17 @@ mixin SchemaFingerprintCapable {
 
   /// Stamps [fingerprint] as the reconciled declaration.
   Future<void> setStoredSchemaFingerprint(String fingerprint);
+}
+
+/// The local adapter hands out its pending queue as stored maps, so a
+/// versioned migration can rewrite queued payloads along with the rows.
+mixin PendingQueueMigrationCapable {
+  /// Every queued operation (`DatumSyncOperation.toMap`) of every user, in
+  /// queue order. No entity is decoded.
+  Future<List<Map<String, dynamic>>> getRawPendingOperations();
+
+  /// Replaces the whole queue with [operations], queued in list order.
+  Future<void> overwriteRawPendingOperations(List<Map<String, dynamic>> operations);
 }
 
 /// A SQL-backed local adapter that exposes its table and dialect, letting

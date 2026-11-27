@@ -4,6 +4,7 @@ library;
 
 export 'source/adapter/local_adapter.dart';
 export 'source/adapter/remote_adapter.dart';
+export 'source/adapter/write_context.dart';
 export 'source/adapter/adapter_capabilities.dart';
 export 'source/adapter/in_memory_local_adapter.dart';
 export 'source/adapter/rereading_watch.dart';
@@ -92,12 +93,6 @@ export 'package:datum/source/core/errors/datum_exception.dart';
 export 'source/core/models/datum_either.dart';
 export 'source/core/errors/datum_error.dart';
 
-// The engine's state is exposed as signals (`statusSignal`, `healthSignal`,
-// ...). Re-exported so an app can read and combine them (`effect`, `batch`,
-// `Signal`, `Computed`, ...) without adding the dependency itself.
-//
-// The four factory functions are left out because `signals_flutter` defines
-// its own: exporting them here would make every `signal(...)` call in a
-// Flutter app ambiguous. In pure Dart, write `Signal(0)` / `Computed(...)`,
-// or import `package:signals_core/signals_core.dart`.
+// Re-exported so an app can use the engine's signals without the dependency.
+// The four factories are hidden: `signals_flutter` defines its own.
 export 'package:signals_core/signals_core.dart' hide computed, lazySignal, readonly, signal;

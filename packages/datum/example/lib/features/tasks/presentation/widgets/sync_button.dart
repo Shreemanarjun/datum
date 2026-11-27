@@ -22,58 +22,33 @@ class SyncButton extends SignalStatefulWidget {
 }
 
 class _SyncButtonState extends State<SyncButton> {
-  late final _status =
-      streamSignal(() => Datum.instance.statusForUser(widget.userId));
-
-  @override
-  void dispose() {
-    _status.dispose();
-    super.dispose();
-  }
-
   @override
   Widget build(BuildContext context) {
-    return _status.value.map(
-      data: (status) {
-        if (status?.status == DatumSyncStatus.syncing) {
-          return Padding(
-            padding: const EdgeInsets.all(16.0),
-            child: SizedBox(
-              width: 20,
-              height: 20,
-              child: Tooltip(
-                message:
-                    'Syncing... ${(status!.progress * 100).toStringAsFixed(0)}%',
-                child: CircularProgressIndicator(
-                  value: status.progress > 0 ? status.progress : null,
-                  strokeWidth: 2,
-                ),
-              ),
-            ),
-          );
-        }
-        return Tooltip(
-          message: 'Push and pull changes with remote',
-          child: IconButton(
-            icon: const Icon(Icons.sync),
-            onPressed: _handleSync,
-          ),
-        );
-      },
-      error: (error, _) => Tooltip(
-        message: 'Sync status unavailable: $error',
-        child: IconButton(
-          icon: const Icon(Icons.sync_problem),
-          onPressed: _handleSync,
-        ),
-      ),
-      loading: () => const Padding(
-        padding: EdgeInsets.all(16.0),
+    // The engine's state is a signal: reading it here rebuilds this button
+    // when it changes. Nothing to subscribe to, wait for or dispose.
+    final status = Datum.instance.statusesSignal.value[widget.userId];
+    if (status?.status == DatumSyncStatus.syncing) {
+      return Padding(
+        padding: const EdgeInsets.all(16.0),
         child: SizedBox(
           width: 20,
           height: 20,
-          child: CircularProgressIndicator(strokeWidth: 2),
+          child: Tooltip(
+            message:
+                'Syncing... ${(status!.progress * 100).toStringAsFixed(0)}%',
+            child: CircularProgressIndicator(
+              value: status.progress > 0 ? status.progress : null,
+              strokeWidth: 2,
+            ),
+          ),
         ),
+      );
+    }
+    return Tooltip(
+      message: 'Push and pull changes with remote',
+      child: IconButton(
+        icon: const Icon(Icons.sync),
+        onPressed: _handleSync,
       ),
     );
   }

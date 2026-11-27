@@ -4,10 +4,8 @@ import 'package:datum/datum.dart';
 import 'package:internet_connection_checker_plus/internet_connection_checker_plus.dart';
 
 class CustomConnectivityChecker extends DatumConnectivityChecker {
-  /// While Datum listens to [onStatusChange], the library checks in the
-  /// background (every 10 s and on each network change). Its last answer is
-  /// used when there is one: probing the internet before every sync added
-  /// 200 to 400 ms to each.
+  /// Uses the last answer of the library's background check (while Datum
+  /// listens to [onStatusChange]) instead of probing before every sync.
   @override
   Future<bool> get isConnected async {
     final known = InternetConnection().lastTryResults;

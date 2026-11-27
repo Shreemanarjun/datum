@@ -222,6 +222,8 @@ class SqlMigrationExecutor<T extends DatumEntityInterface> {
         for (final statement in statementsOf[migration]!) {
           await rawCapable.rawQuery(DatumRawQuery(sql: statement));
         }
+        // A step scoped only in SQL cannot tell which queued payloads it covers.
+        if (migration.sqlWhere == null || migration.where != null) await migratePendingQueue(localAdapter, migration);
         return null; // Rows are rewritten in place by the database.
       },
     );

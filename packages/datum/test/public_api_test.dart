@@ -23,6 +23,7 @@ const _expectedExports = <String>{
   'source/adapter/rereading_watch.dart',
   'source/adapter/local_adapter.dart',
   'source/adapter/remote_adapter.dart',
+  'source/adapter/write_context.dart',
   'source/config/datum_config.dart',
   'source/core/cascade_delete.dart',
   'source/core/facade/_internal.dart',

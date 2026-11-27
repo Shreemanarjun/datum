@@ -175,11 +175,8 @@ SchemaDiffResult diffSchema<E extends DatumEntityInterface>({
   return (changes: changes, operations: [...renames, ...adds], renamedAway: renamedAway);
 }
 
-/// The stored column [field] should be renamed from, if any. On the SQL path
-/// a declared column that already exists never reaches here (universalKeys ==
-/// allKeys), so the `sqlPath` clause only guards inconsistent shapes; on the
-/// map path a partially-renamed store still renames — SchemaRenameOperation
-/// is row-safe.
+/// The stored column [field] should be renamed from, if any. On the map path
+/// a partially-renamed store still renames (the operation is row-safe).
 String? _renameSource(DatumFieldSpec<dynamic, dynamic> field, SchemaShape actual, bool sqlPath) {
   final from = field.renamedFrom;
   if (from == null || !actual.allKeys.contains(from)) return null;

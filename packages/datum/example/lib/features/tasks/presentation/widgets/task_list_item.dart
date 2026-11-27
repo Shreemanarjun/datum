@@ -89,7 +89,7 @@ class TaskListItem extends StatelessWidget {
             // Actions & Sync Status
             Column(
               children: [
-                _buildSyncStatus(),
+                _SyncStatus(pendingIds: pendingIds, taskId: task.id),
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -119,11 +119,19 @@ class TaskListItem extends StatelessWidget {
       ),
     );
   }
+}
 
-  Widget _buildSyncStatus() {
+class _SyncStatus extends StatelessWidget {
+  const _SyncStatus({required this.pendingIds, required this.taskId});
+
+  final AsyncState<Set<String>> pendingIds;
+  final String taskId;
+
+  @override
+  Widget build(BuildContext context) {
     return pendingIds.map(
       data: (pendingIds) {
-        if (!pendingIds.contains(task.id)) return const SizedBox.shrink();
+        if (!pendingIds.contains(taskId)) return const SizedBox.shrink();
 
         return Tooltip(
           message: 'Pending sync',

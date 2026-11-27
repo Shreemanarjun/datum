@@ -1,25 +1,11 @@
 ## Unreleased
 
-- Persists the migration history (`getMigrationHistory` / `recordMigration`)
-  in the metadata box.
-
-
-- **Fix — entities whose map keys aren't `userId`** (e.g. generated code's
-  `user_id`) were invisible: `readAll`, `watchAll`, `getAllUserIds`,
-  `clearUserData` and `getAllRawData` filtered on `map['userId']`, and the
-  start-up re-keying moved such rows under an empty owner. The owner now
-  comes from `fromMap(row).userId`.
-
-
-- **Pure Dart:** depends on `hive_ce` instead of `hive_ce_flutter`, so it runs
-  in CLI/server Dart and `dart test`. Flutter apps add `hive_ce_flutter`
-  themselves for `Hive.initFlutter()` (see README).
-- ⚡ Pending queue stored one entry per operation in `<box>_pending_queue`
-  (O(1) enqueue/dequeue instead of rewriting a per-user list; retries keep
-  their queue position). Legacy `<box>_pending_ops` data migrates on open.
-- ⚡ `watchAll`/`watchById` coalesce change bursts and ignore other users' /
-  other entities' writes.
-- ⚡ `IsolatedHiveLocalAdapter.readByIds` issues its reads concurrently.
+- **Pure Dart:** depends on `hive_ce`; Flutter apps add `hive_ce_flutter` themselves for `Hive.initFlutter()`.
+- The pending queue is one entry per operation (`<box>_pending_queue`); old `<box>_pending_ops` data migrates on open.
+- Persists the migration history in the metadata box.
+- `PendingQueueMigrationCapable` on both adapters: a migration rewrites the queued operations too.
+- `watchAll` / `watchById` coalesce bursts and ignore other users' writes; `IsolatedHiveLocalAdapter.readByIds` reads concurrently.
+- Fix: entities whose map key is not `userId` (generated `user_id`) were invisible.
 
 ## 1.1.0
 

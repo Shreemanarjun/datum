@@ -1,5 +1,8 @@
 import 'dart:ui' as ui;
 import 'package:example/bootstrap.dart';
+import 'package:example/features/paint/view/widgets/paint_actions.dart';
+import 'package:example/features/paint/view/widgets/paint_color_picker.dart';
+import 'package:example/features/paint/view/widgets/paint_width_picker.dart';
 import 'package:example/shared/helper/global_helper.dart';
 import 'package:flutter/material.dart';
 import 'package:datum/datum.dart';
@@ -190,15 +193,29 @@ class _PaintCanvasState extends State<PaintCanvas> with GlobalHelper {
             scrollDirection: Axis.horizontal,
             child: Row(
               children: [
-                _buildColorPicker(theme),
-                _buildDivider(theme),
-                _buildWidthPicker(theme),
-                _buildDivider(theme),
-                strokesAsync.maybeMap(
-                  data: (all) => _buildActions(all, theme),
-                  orElse: () => _buildDisabledActions(theme),
+                PaintColorPicker(
+                  selected: _selectedColor,
+                  onSelected: (color) => setState(() => _selectedColor = color),
                 ),
-                _buildDivider(theme),
+                const _ToolbarDivider(),
+                PaintWidthPicker(
+                  selected: _strokeWidth,
+                  onSelected: (w) => setState(() => _strokeWidth = w),
+                ),
+                const _ToolbarDivider(),
+                strokesAsync.maybeMap(
+                  data: (all) {
+                    final hasStrokes =
+                        _live(all).isNotEmpty || _optimisticStrokes.isNotEmpty;
+                    return PaintActions(
+                      onUndo: hasStrokes ? _undo : null,
+                      onRedo: _redoable(all).isNotEmpty ? _redo : null,
+                      onClear: hasStrokes ? _clearCanvas : null,
+                    );
+                  },
+                  orElse: () => const PaintActions(enabled: false),
+                ),
+                const _ToolbarDivider(),
                 ShadButton.ghost(
                   onPressed: _syncToRemote,
                   child: Icon(LucideIcons.cloudUpload,
@@ -276,111 +293,17 @@ class _PaintCanvasState extends State<PaintCanvas> with GlobalHelper {
       ],
     );
   }
+}
 
-  Widget _buildColorPicker(ShadThemeData theme) {
-    final colors = [
-      Colors.black,
-      Colors.red,
-      Colors.blue,
-      Colors.green,
-      Colors.orange,
-      Colors.purple
-    ];
-    return Row(
-      children: colors.map((color) {
-        final isSelected = _selectedColor == color;
-        return GestureDetector(
-          onTap: () => setState(() => _selectedColor = color),
-          child: Container(
-            width: 28,
-            height: 28,
-            margin: const EdgeInsets.symmetric(horizontal: 4),
-            decoration: BoxDecoration(
-              color: color,
-              shape: BoxShape.circle,
-              border: Border.all(
-                color:
-                    isSelected ? theme.colorScheme.primary : Colors.transparent,
-                width: 2,
-              ),
-            ),
-          ),
-        );
-      }).toList(),
-    );
-  }
+class _ToolbarDivider extends StatelessWidget {
+  const _ToolbarDivider();
 
-  Widget _buildWidthPicker(ShadThemeData theme) {
-    final widths = [2.0, 4.0, 8.0];
-    return Row(
-      children: widths.map((w) {
-        final isSelected = _strokeWidth == w;
-        return Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 4),
-          child: ShadButton.ghost(
-            width: 36,
-            height: 36,
-            padding: EdgeInsets.zero,
-            backgroundColor: isSelected ? theme.colorScheme.accent : null,
-            onPressed: () => setState(() => _strokeWidth = w),
-            child: Container(
-              width: w + 2,
-              height: w + 2,
-              decoration: BoxDecoration(
-                color: isSelected
-                    ? theme.colorScheme.accentForeground
-                    : theme.colorScheme.mutedForeground,
-                shape: BoxShape.circle,
-              ),
-            ),
-          ),
-        );
-      }).toList(),
-    );
-  }
-
-  Widget _buildActions(List<PaintStroke> all, ShadThemeData theme) {
-    final strokes = _live(all);
-    return Row(
-      children: [
-        ShadButton.ghost(
-          onPressed: (strokes.isNotEmpty || _optimisticStrokes.isNotEmpty)
-              ? _undo
-              : null,
-          child: const Icon(LucideIcons.undo2, size: 20),
-        ),
-        ShadButton.ghost(
-          onPressed: _redoable(all).isNotEmpty ? _redo : null,
-          child: const Icon(LucideIcons.redo2, size: 20),
-        ),
-        ShadButton.ghost(
-          onPressed: (strokes.isNotEmpty || _optimisticStrokes.isNotEmpty)
-              ? _clearCanvas
-              : null,
-          child: const Icon(LucideIcons.trash2, size: 20),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildDisabledActions(ShadThemeData theme) {
-    return Row(
-      children: [
-        ShadButton.ghost(
-            enabled: false, child: const Icon(LucideIcons.undo2, size: 20)),
-        ShadButton.ghost(
-            enabled: false, child: const Icon(LucideIcons.redo2, size: 20)),
-        ShadButton.ghost(
-            enabled: false, child: const Icon(LucideIcons.trash2, size: 20)),
-      ],
-    );
-  }
-
-  Widget _buildDivider(ShadThemeData theme) {
+  @override
+  Widget build(BuildContext context) {
     return Container(
       width: 1,
       height: 24,
-      color: theme.colorScheme.border,
+      color: ShadTheme.of(context).colorScheme.border,
       margin: const EdgeInsets.symmetric(horizontal: 12),
     );
   }

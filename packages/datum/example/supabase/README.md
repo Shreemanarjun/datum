@@ -37,6 +37,19 @@ flutter test test/live \
 
 Run the app the same way: `flutter run --dart-define=SUPABASE_URL=… --dart-define=SUPABASE_ANON_KEY=…`.
 
+The same flow on a real device, through the app's own screens
+([`integration_test/sync_on_device_test.dart`](../integration_test/sync_on_device_test.dart)):
+it signs in, makes a task (one tap must be exactly one sync cycle), and has a
+second client on the same account edit, add and delete tasks, which must show
+up without a sync.
+
+```sh
+adb -s <serial> reverse tcp:54321 tcp:54321      # Android emulators only
+flutter test integration_test/sync_on_device_test.dart -d <device> \
+  --dart-define=SUPABASE_URL=http://127.0.0.1:54321 \
+  --dart-define=SUPABASE_ANON_KEY=<PUBLISHABLE_KEY>
+```
+
 Typical timings on an M-series Mac, native stack:
 
 | Step | ms |

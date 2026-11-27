@@ -1,6 +1,7 @@
 // ignore_for_file: public_member_api_docs, sort_constructors_first
 import 'package:datum/source/core/errors/datum_exception.dart';
 import 'package:equatable/equatable.dart';
+import 'package:signals_core/signals_core.dart' show SignalsObserver;
 import 'package:datum/source/core/migration/migration.dart';
 import 'package:datum/source/utils/datum_logger.dart';
 
@@ -82,9 +83,13 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
   /// Whether to enable detailed logging from the Datum engine.
   final bool enableLogging;
 
+  /// Whether the `signals_core` observer (DevTools and debug log reporting)
+  /// stays on. Off by default: the engine removes the observer when it
+  /// starts, including one the app installed (`SignalsObserver.instance`).
+  final bool signalsDevTools;
+
   /// The default direction for synchronization: [SyncDirection.pullThenPush],
-  /// so conflicting edits reach the conflict resolver instead of the last
-  /// upload silently replacing the other.
+  /// so conflicting edits reach the conflict resolver.
   final SyncDirection defaultSyncDirection;
 
   /// The current version of the data schema for migration purposes.
@@ -274,9 +279,8 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
   /// Never sent to a sync isolate.
   final Stream<bool>? authState;
 
-  /// When set, a local write schedules a sync for its user after this quiet
-  /// period (debounced: a burst of writes, e.g. paint strokes, becomes one
-  /// sync). Null (the default) leaves uploads to auto-sync and explicit calls.
+  /// When set, a local write schedules a debounced sync for its user after
+  /// this quiet period. Null (default): only auto-sync and explicit calls.
   final Duration? syncAfterWriteDelay;
 
   const DatumConfig({
@@ -287,6 +291,7 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
     this.defaultUserSwitchStrategy = UserSwitchStrategy.syncThenSwitch,
     this.initialUserId,
     this.enableLogging = true,
+    this.signalsDevTools = false,
     this.defaultSyncDirection = SyncDirection.pullThenPush,
     this.schemaVersion = 0,
     this.migrations = const [],
@@ -345,6 +350,7 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
     UserSwitchStrategy? defaultUserSwitchStrategy,
     Future<String?> Function()? initialUserId,
     bool? enableLogging,
+    bool? signalsDevTools,
     SyncDirection? defaultSyncDirection,
     int? schemaVersion,
     List<Migration>? migrations,
@@ -397,6 +403,7 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
       defaultUserSwitchStrategy: defaultUserSwitchStrategy ?? this.defaultUserSwitchStrategy,
       initialUserId: initialUserId ?? this.initialUserId,
       enableLogging: enableLogging ?? this.enableLogging,
+      signalsDevTools: signalsDevTools ?? this.signalsDevTools,
       defaultSyncDirection: defaultSyncDirection ?? this.defaultSyncDirection,
       schemaVersion: schemaVersion ?? this.schemaVersion,
       migrations: migrations ?? this.migrations,
@@ -460,6 +467,7 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
       onMigrationError: null,
       syncDirectionResolver: null,
       enableLogging: enableLogging,
+      signalsDevTools: signalsDevTools,
       defaultSyncDirection: defaultSyncDirection,
       schemaVersion: schemaVersion,
       migrations: migrations,
@@ -514,6 +522,11 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
     return 'DatumConfig(autoSyncInterval: $autoSyncInterval, autoStartSync: $autoStartSync, syncTimeout: $syncTimeout, defaultConflictResolver: $defaultConflictResolver, defaultUserSwitchStrategy: $defaultUserSwitchStrategy, initialUserId: ${initialUserId == null ? null : '<callback>'}, enableLogging: $enableLogging, defaultSyncDirection: $defaultSyncDirection, schemaVersion: $schemaVersion, migrations: $migrations, syncExecutionStrategy: $syncExecutionStrategy, onMigrationError: $onMigrationError, syncRequestStrategy: $syncRequestStrategy, errorRecoveryStrategy: $errorRecoveryStrategy, remoteEventDebounceTime: $remoteEventDebounceTime, changeCacheDuration: $changeCacheDuration)';
   }
 
+  /// Applies [signalsDevTools]. Called when the engine starts.
+  void applySignalsDevTools() {
+    if (!signalsDevTools) SignalsObserver.instance = null;
+  }
+
   @override
   List<Object?> get props {
     return [
@@ -524,6 +537,7 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
       defaultUserSwitchStrategy,
       initialUserId,
       enableLogging,
+      signalsDevTools,
       defaultSyncDirection,
       schemaVersion,
       migrations,

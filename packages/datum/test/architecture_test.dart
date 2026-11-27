@@ -80,9 +80,8 @@ void main() {
     expect(_baseline.difference(violations), isEmpty, reason: 'fixed: remove these from _baseline');
   });
 
-  // The engine keeps its state in `signals_core` signals and stays pure
-  // Dart. Events are plain streams; no other state-management library and
-  // no hand-rolled state holder.
+  // State lives in `signals_core` signals and the package stays pure Dart;
+  // events are plain streams.
   test('state lives in signals: lib uses signals_core, not subjects or notifiers, and no Flutter', () {
     final banned = {
       'package:rxdart': RegExp(r'''import\s+['"]package:rxdart/'''),
@@ -112,5 +111,6 @@ void main() {
     expect(dependencies, isNot(contains('rxdart')));
     expect(dependencies, isNot(contains('flutter')));
     expect(File('lib/datum.dart').readAsStringSync(), contains("export 'package:signals_core/signals_core.dart'"));
+    expect(File('lib/signals.dart').readAsStringSync(), contains("export 'package:signals_core/signals_core.dart';"), reason: 'the whole library, nothing hidden');
   });
 }

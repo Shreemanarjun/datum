@@ -16,6 +16,7 @@ import 'datum_exception.dart';
 ///   Failure(value: final error) => switch (error) {
 ///     NotFoundError() => 'Gone',
 ///     NetworkError(isRetryable: final r) => r ? 'Retry soon' : 'Offline',
+///     AuthError(needsSignIn: final expired) => expired ? 'Sign in again' : 'Not allowed',
 ///     ValidationError() => 'Bad input',
 ///     ConflictError() => 'Conflict',
 ///     StorageError() => 'Storage failure',
@@ -58,10 +59,11 @@ sealed class DatumError extends Equatable implements Exception {
         case DatumExceptionCode.timeout:
         case DatumExceptionCode.unavailable:
         case DatumExceptionCode.serverError:
-          final retryable = error is NetworkException ? error.isRetryable : true;
+          final network = error is NetworkException ? error : null;
           return NetworkError(
             msg,
-            isRetryable: retryable,
+            isRetryable: network?.isRetryable ?? true,
+            statusCode: network?.statusCode,
             cause: error,
             stackTrace: stackTrace,
           );
@@ -75,7 +77,9 @@ sealed class DatumError extends Equatable implements Exception {
         case DatumExceptionCode.migrationError:
           return StorageError(msg, cause: error, stackTrace: stackTrace);
         case DatumExceptionCode.authenticationError:
+          return AuthError(msg, needsSignIn: true, cause: error, stackTrace: stackTrace);
         case DatumExceptionCode.authorizationError:
+          return AuthError(msg, needsSignIn: false, cause: error, stackTrace: stackTrace);
         case DatumExceptionCode.cancelled:
         case DatumExceptionCode.userSwitchError:
         case DatumExceptionCode.unknown:
@@ -113,6 +117,7 @@ final class NetworkError extends DatumError {
   const NetworkError(
     super.message, {
     this.isRetryable = true,
+    this.statusCode,
     super.cause,
     super.stackTrace,
   });
@@ -120,8 +125,24 @@ final class NetworkError extends DatumError {
   /// Whether retrying the operation may succeed.
   final bool isRetryable;
 
+  /// The HTTP status the server answered with, when the adapter reported one.
+  final int? statusCode;
+
   @override
-  List<Object?> get props => [...super.props, isRetryable];
+  List<Object?> get props => [...super.props, isRetryable, statusCode];
+}
+
+/// The remote refused who is asking.
+final class AuthError extends DatumError {
+  const AuthError(super.message, {required this.needsSignIn, super.cause, super.stackTrace});
+
+  /// True when the session is missing or expired (HTTP 401): sign in again
+  /// and sync resumes. False when the user is signed in but may not do this
+  /// (HTTP 403): the write stays parked until it is retried or discarded.
+  final bool needsSignIn;
+
+  @override
+  List<Object?> get props => [...super.props, needsSignIn];
 }
 
 /// Input or precondition validation failed (bad request, invalid data).

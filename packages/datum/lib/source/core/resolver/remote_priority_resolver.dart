@@ -7,11 +7,9 @@ import 'package:datum/source/core/resolver/conflict_resolution.dart';
 /// Resolves conflicts by always preferring the remote version of the entity.
 /// If the remote version does not exist, it will use the local version.
 ///
-/// It never looks at timestamps, so it is the choice when device clocks
-/// cannot be trusted. Which concurrent edit survives then depends on the
-/// sync direction: with `pullThenPush` (the default) the first device to
-/// push wins and the later edit is dropped; with `pushThenPull` the last one
-/// to push wins.
+/// It never looks at timestamps, so it suits devices whose clocks cannot be
+/// trusted. With `pullThenPush` (the default) the first device to push wins;
+/// with `pushThenPull` the last one.
 class RemotePriorityResolver<T extends DatumEntityInterface> implements DatumConflictResolver<T> {
   @override
   String get name => 'RemotePriority';
