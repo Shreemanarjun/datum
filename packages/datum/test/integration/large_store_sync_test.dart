@@ -45,7 +45,7 @@ class Item extends DatumEntity {
   Map<String, dynamic>? diff(DatumEntityInterface old) => old is Item && old.name == name ? null : {'name': name};
 }
 
-/// A store above the isolate-rehash threshold syncs end to end: every op is
+/// A large store syncs end to end: every op is
 /// pushed, metadata carries the exact content hash, a second sync skips, and
 /// a 500-write burst re-reads a watched list only a couple of times.
 void main() {

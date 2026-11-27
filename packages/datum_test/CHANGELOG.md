@@ -1,4 +1,4 @@
-## Unreleased
+## 2.0.0
 
 - `runSyncConformanceMatrix`: the sync-stack suite for one local adapter against four remotes (in-memory, in-memory that guards writes, HTTP by timestamp, HTTP by cursor).
 - Sync-stack suite additions: the conflict matrix (16 situations x 4 resolver policies x both directions, three devices), overlapping uploads, scoped syncs, lost acknowledgements, expired sessions (401), rejected writes (403), `Retry-After`, `push(expectedVersion:)`, clock skew, backoff, `includeDeletes`.
@@ -8,8 +8,9 @@
 - `runInterleavingExhaustiveTests`: two devices and one row through every order of up to 4 edits, deletes and syncs, for three resolver policies, both sync directions and both in-memory remotes.
 - `runKeyNamingConformanceTests` + `SnakeKeyedEntity`: snake_case keys, timestamp precision, soft deletes, device-only fields (a fixed schema needs a `note` column).
 - `runResourceConformanceTests`; migration conformance checks the migration history.
-- Resource suite: a 2,000-row pull, a sync after one write to a 5,000-row store, an upload of 2,000 operations and 500 live changes each hold the event loop for less than 16 ms (`uploadStall:` for a store that reads its queue slower), and a sync of a store that has synced reads no rows.
-- `GuardedInMemoryRemoteAdapter`.
+- Resource suite: a 2,000-row pull, a sync after one write to a 5,000-row store, an upload of 2,000 operations, 500 live changes and the first sync of a 20,000-row store each hold the event loop for less than 16 ms (`uploadStall:` for a store that reads its queue slower), and a sync of a store that has synced reads no rows.
+- `GuardedInMemoryRemoteAdapter`, with `patchAllIfUnchanged`: a failing batch leaves injected faults to the per-row retry.
+- `HttpRemoteAdapter` parses big responses without holding a frame.
 - `withLongestStall`: the longest time the event loop went without running a 1 ms timer.
 - `HttpRemoteAdapter(liveChanges: true)`: a change feed over server-sent events, with reconnect. It sends `Idempotency-Key` and reports HTTP status codes.
 - `LocalSyncServer`: change feed with faults (`severFeeds()`, `dropNextFeedEvents`, `duplicateNextFeedEvents`, `swapNextFeedEvents`, `feedLatency`), `loseNextWriteAnswers`, `replayedWrites`, `failRetryAfterSeconds`; `modifiedSince` filters by its own received-at time.

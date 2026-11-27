@@ -113,7 +113,6 @@ class _EngineHarness {
       eventController: eventController,
       statusSignal: statusSubject,
       metadataSignal: metadataSubject,
-      isolateHelper: const IsolateHelper(),
     );
   }
 

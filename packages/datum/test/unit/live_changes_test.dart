@@ -37,7 +37,8 @@ void main() {
     remote
       ..emitChange(change(first))
       ..emitChange(change(second));
-    await Future<void>.delayed(const Duration(milliseconds: 120));
+    await manager.onLiveChangesApplied.first.timeout(const Duration(seconds: 5));
+    await Future<void>.delayed(const Duration(milliseconds: 60));
 
     expect(live, hasLength(1), reason: 'one event for the batch');
     expect((live.single.userId, live.single.count), ('u1', 2));

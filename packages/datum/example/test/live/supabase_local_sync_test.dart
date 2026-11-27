@@ -384,4 +384,35 @@ void main() {
     await scoped.manager.synchronize(userId, scope: completed(true));
     expect((await scoped.manager.read(_id('live-14'), userId: userId))?.title, 'completed and renamed');
   }, skip: _live ? null : 'pass --dart-define=SUPABASE_URL=… (see header)', timeout: const Timeout(Duration(minutes: 3)));
+
+  test('more rows than PostgREST returns per request (max_rows 1,000): full and delta pulls page through all of them', () async {
+    const rows = 2500, edited = 1500;
+    final owner = await _signUp('datum-big-${DateTime.now().microsecondsSinceEpoch}@example.com', password);
+    final c = await _device(owner.email, password), d = await _device(owner.email, password);
+    addTearDown(() async {
+      for (final x in [c, d]) {
+        await x.manager.dispose();
+        await x.client.dispose();
+      }
+    });
+    await c.manager.saveMany(items: [for (var i = 0; i < rows; i++) _task(owner.id, 'big $i', id: _id('big-$i'))], userId: owner.id);
+    expect((await _timed('C: push $rows', () => c.manager.synchronize(owner.id))).failedCount, 0);
+    expect(await c.manager.getPendingCount(owner.id), 0);
+
+    expect((await _timed('D: full pull $rows', () => d.manager.synchronize(owner.id))).failedCount, 0);
+    final pulled = {for (final t in await d.manager.readAll(userId: owner.id)) t.id: t.title};
+    expect(pulled, hasLength(rows), reason: 'a pull past 1,000 rows must page, not truncate');
+    expect([for (var i = 0; i < rows; i++) pulled[_id('big-$i')]], [for (var i = 0; i < rows; i++) 'big $i']);
+
+    for (var i = 0; i < edited; i++) {
+      final t = (await c.manager.read(_id('big-$i'), userId: owner.id))!;
+      await c.manager.push(item: t.copyWith(title: 'edited $i', modifiedAt: DateTime.now()));
+    }
+    expect((await _timed('C: push $edited edits', () => c.manager.synchronize(owner.id))).failedCount, 0);
+    final before = d.remote.deltaRows;
+    expect((await _timed('D: delta pull $edited edits', () => d.manager.synchronize(owner.id))).failedCount, 0);
+    expect(d.remote.deltaRows - before, greaterThanOrEqualTo(edited), reason: 'the delta pull pages past 1,000 too');
+    final after = {for (final t in await d.manager.readAll(userId: owner.id)) t.id: t.title};
+    expect([for (var i = 0; i < rows; i++) after[_id('big-$i')]], [for (var i = 0; i < rows; i++) i < edited ? 'edited $i' : 'big $i']);
+  }, skip: _live ? null : 'pass --dart-define=SUPABASE_URL=… (see header)', timeout: const Timeout(Duration(minutes: 5)));
 }

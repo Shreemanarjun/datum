@@ -122,17 +122,13 @@ class InMemoryLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<
 
   @override
   Future<PaginatedResult<T>> readAllPaginated(PaginationConfig config, {String? userId}) async {
-    final all = await readAll(userId: userId);
-    final totalCount = all.length;
+    // Copies only the requested page, so paging a big store stays cheap.
+    final stored = _stored(userId);
+    final totalCount = stored.length;
     final totalPages = config.pageSize == 0 ? 0 : (totalCount / config.pageSize).ceil();
     final currentPage = config.currentPage ?? 1;
-    final start = (currentPage - 1) * config.pageSize;
-    if (start >= totalCount) {
-      return PaginatedResult(items: const [], totalCount: totalCount, currentPage: currentPage, totalPages: totalPages, hasMore: false);
-    }
-    final end = (start + config.pageSize > totalCount) ? totalCount : start + config.pageSize;
     return PaginatedResult(
-      items: all.sublist(start, end),
+      items: stored.skip((currentPage - 1) * config.pageSize).take(config.pageSize).map(_fresh).toList(),
       totalCount: totalCount,
       currentPage: currentPage,
       totalPages: totalPages,

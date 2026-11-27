@@ -36,7 +36,6 @@ class DatumHashGenerator {
       hashMapsUnordered([for (final e in entities) e.toDatumMap(target: MapTarget.remote)]);
 
   /// [hashEntitiesUnordered] over pre-serialized remote-target entity maps.
-  /// Pure function of plain data, so it can run on a background isolate.
   static String hashMapsUnordered(List<Map<String, dynamic>> maps) {
     final acc = Uint8List(32);
     for (final map in maps) {

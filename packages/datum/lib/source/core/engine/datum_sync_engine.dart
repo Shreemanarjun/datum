@@ -9,7 +9,6 @@ import 'package:datum/source/adapter/remote_adapter.dart';
 import 'package:datum/source/config/datum_config.dart';
 import 'package:datum/source/core/engine/conflict_detector.dart';
 import 'package:datum/source/core/engine/datum_observer.dart';
-import 'package:datum/source/core/engine/isolate_helper.dart';
 import 'package:datum/source/core/engine/queue_manager.dart';
 import 'package:datum/source/core/errors/datum_exception.dart';
 import 'package:datum/source/core/events/conflict_detected_event.dart';
@@ -20,6 +19,7 @@ import 'package:datum/source/core/health/datum_health.dart';
 import 'package:datum/source/core/models/conflict_context.dart';
 import 'package:datum/source/core/models/datum_entity.dart';
 import 'package:datum/source/core/models/datum_operation.dart';
+import 'package:datum/source/core/models/datum_pagination.dart';
 import 'package:datum/source/core/models/datum_sync_metadata.dart';
 import 'package:datum/source/core/models/datum_sync_operation.dart';
 import 'package:datum/source/core/models/datum_sync_options.dart';
@@ -53,10 +53,13 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
 
   /// The sync metadata of the last completed cycle; null before the first.
   final Signal<DatumSyncMetadata?> metadataSignal;
-  final IsolateHelper isolateHelper;
   final List<DatumObserver<T>> localObservers;
   final List<GlobalDatumObserver> globalObservers;
   final String? deviceId;
+
+  /// Told of pulled rows just before they are written locally, so the local
+  /// store's change events for them are not taken for outside edits.
+  final void Function(List<T> rows)? onLocalWrites;
 
   String? _lastActiveUserId;
 
@@ -79,10 +82,10 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
     required this.eventController,
     required this.statusSignal,
     required this.metadataSignal,
-    required this.isolateHelper,
     this.localObservers = const [],
     this.globalObservers = const [],
     this.deviceId,
+    this.onLocalWrites,
     MetadataHashCache? hashCache,
   }) : hashCache = hashCache ?? MetadataHashCache();
 
@@ -91,8 +94,11 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
   final MetadataHashCache hashCache;
 
   /// Whether a cached content hash is also checked against a full recompute.
-  /// On when asserts are; a test that measures the cached path turns it off.
-  static bool verifiesContentHash = _assertsEnabled();
+  /// Null: only inside a `package:test` test with asserts on, so an app in
+  /// debug mode pays nothing.
+  static bool? verifiesContentHash;
+
+  static bool get _verifiesContentHash => verifiesContentHash ?? (_assertsEnabled() && Zone.current[#test.invoker] != null);
 
   /// Whole-store reads by the engines of this isolate, counted for tests: a
   /// sync of a store that has synced before adds none.
@@ -413,7 +419,7 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
     }
 
     // Group consecutive operations of the same type to enable batching.
-    final groups = _groupOperations(operationsToProcess, _batchSize(options));
+    final groups = await _groupOperations(operationsToProcess, _batchSize(options), budget);
 
     logger.info(
       'Pushing ${operationsToProcess.length} changes (in ${groups.length} batches) for user $userId...',
@@ -623,17 +629,22 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
     }
   }
 
-  /// Sends [batch] in one bulk call; returns the ids a guarded remote refused.
-  Future<Set<String>> _sendBatch(DatumSyncBatchOperation<T> batch) async {
+  /// Sends [batch] in one bulk call; returns the ids a guarded remote refused
+  /// and the edited ids it has no row for.
+  Future<({Set<String> refused, Set<String> missing})> _sendBatch(DatumSyncBatchOperation<T> batch) async {
     switch (batch.type) {
       case DatumOperationType.create:
-        return _createAll([for (final op in batch.operations) op.data!]);
+        return (refused: await _createAll([for (final op in batch.operations) op.data!]), missing: const <String>{});
+      case DatumOperationType.update when _inGuardedBatch(batch.operations.first):
+        return (remoteAdapter as GuardedBatchWriteCapable<T>).patchAllIfUnchanged([
+          for (final op in batch.operations) (id: op.entityId, delta: _guardedDelta(op), baseVersion: op.baseVersion!, userId: op.userId),
+        ]);
       case DatumOperationType.update:
         await remoteAdapter.updateAll([for (final op in batch.operations) op.data!]);
       case DatumOperationType.delete:
         await remoteAdapter.deleteAll([for (final op in batch.operations) op.entityId], userId: batch.userId);
     }
-    return const {};
+    return (refused: const <String>{}, missing: const <String>{});
   }
 
   /// Whether the remote checks [operation] before applying it: a create must
@@ -644,6 +655,20 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
   /// A guarded edit is checked against its own base, so it is sent by
   /// itself. Creates still go out in bulk.
   bool _travelsAlone(DatumSyncOperation<T> operation) => _isGuarded(operation) && operation.type != DatumOperationType.create;
+
+  /// A guarded edit the remote takes in bulk, each row checked on its own.
+  bool _inGuardedBatch(DatumSyncOperation<T> operation) => operation.type == DatumOperationType.update && _isGuarded(operation) && remoteAdapter is GuardedBatchWriteCapable<T>;
+
+  /// Guarded edits batch only with each other; the rest by [_canBatchWith].
+  bool _batchesWith(DatumSyncOperation<T> last, DatumSyncOperation<T> op) => _inGuardedBatch(last) || _inGuardedBatch(op)
+      ? _inGuardedBatch(last) && _inGuardedBatch(op) && last.userId == op.userId
+      : !_travelsAlone(op) && !_travelsAlone(last) && _canBatchWith(last, op);
+
+  /// The edit's delta, or the whole row for a full update.
+  static Map<String, dynamic> _guardedDelta<T extends DatumEntityInterface>(DatumSyncOperation<T> operation) {
+    final delta = operation.delta ?? const <String, dynamic>{};
+    return delta.isNotEmpty ? delta : operation.data!.toDatumMap(target: MapTarget.remote);
+  }
 
   /// Creates [entities] on the remote; returns the ids a guarded remote
   /// refused because a row was already there.
@@ -677,10 +702,9 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
       }
       return;
     }
-    final delta = operation.delta ?? const <String, dynamic>{};
     await guard.patchIfUnchanged(
       id: operation.entityId,
-      delta: delta.isNotEmpty ? delta : operation.data!.toDatumMap(target: MapTarget.remote),
+      delta: _guardedDelta(operation),
       baseVersion: base,
       userId: operation.userId,
     );
@@ -1210,6 +1234,7 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
   Future<void> _applyPulledWrites(String userId, List<T> toCreate, List<T> toUpdate, Map<String, T> locals) async {
     bool keepsFields(T item) => locals[item.id]?.deviceOnlyFields.isNotEmpty ?? false;
     final replaced = toUpdate.whereNot(keepsFields).toList();
+    onLocalWrites?.call([...toCreate, ...toUpdate]);
     try {
       if (toCreate.isNotEmpty) await localAdapter.createAll(toCreate);
       if (replaced.isNotEmpty) await localAdapter.updateAll(replaced);
@@ -1435,9 +1460,6 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
     }
   }
 
-  /// Store size above which the metadata rehash runs on a background isolate.
-  static const _isolateHashThreshold = 500;
-
   Future<void> _updateMetadata(String userId, {bool pulledRemote = true, String scopeKey = ''}) async {
     try {
       final (hash: contentHash, count: itemCount) = await _contentHash(userId);
@@ -1561,7 +1583,7 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
   Future<({String hash, int count})> _contentHash(String userId) async {
     if (!config.enableMetadataHashCache) return _fullContentHash(userId);
     final cached = hashCache.peek(userId);
-    if (cached != null && !verifiesContentHash) return cached;
+    if (cached != null && !_verifiesContentHash) return cached;
     final revision = hashCache.revision;
     final full = await _fullContentHash(userId);
     // A row written meanwhile may be missing from what was read.
@@ -1577,20 +1599,34 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
   Future<({String hash, int count})> _fullContentHash(String userId) async {
     // Started before the read: the store may hold the isolate for it.
     final budget = EventLoopBudget();
-    final items = await _readAll(userId);
-    // Canonicalize + SHA-256 per entity is the heavy part: a large store is
-    // hashed off the calling (UI) isolate, a small one here slice by slice.
-    final inline = items.length < _isolateHashThreshold ? DatumRollingHash() : null;
-    final maps = <Map<String, dynamic>>[];
-    for (final slice in items.slices(_hashSlice)) {
-      for (final item in slice) {
-        final map = item.toDatumMap(target: MapTarget.remote);
-        inline == null ? maps.add(map) : inline.addMap(map);
+    final hash = DatumRollingHash();
+    var count = 0;
+    await for (final rows in _pages(userId)) {
+      for (final slice in rows.slices(_hashSlice)) {
+        slice.forEach(hash.add);
+        await budget.pause();
       }
-      await budget.pause();
+      count += rows.length;
     }
-    return (hash: inline?.value ?? await isolateHelper.run<String>(() => DatumHashGenerator.hashMapsUnordered(maps)), count: items.length);
+    return (hash: hash.value, count: count);
   }
+
+  /// Every row of [userId]: page by page where the store pages natively, so
+  /// one read never holds the isolate for the whole store.
+  Stream<List<T>> _pages(String userId) async* {
+    wholeStoreReads++;
+    if (localAdapter is! PaginatedAdapter) {
+      yield await localAdapter.readAll(userId: userId);
+      return;
+    }
+    for (var page = 1, more = true; more; page++) {
+      final result = await localAdapter.readAllPaginated(PaginationConfig(pageSize: _hashPage, currentPage: page), userId: userId);
+      yield result.items;
+      more = result.hasMore;
+    }
+  }
+
+  static const _hashPage = 200;
 
   /// Rows converted between two looks at the clock.
   static const _hashSlice = 200;
@@ -1645,18 +1681,23 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
   /// Groups consecutive batchable operations (same type and user; creates,
   /// deletes and full updates only) into [DatumSyncBatchOperation]s of at most
   /// `remoteSyncBatchSize`.
-  List<DatumSyncOperation<T>> _groupOperations(List<DatumSyncOperation<T>> operations, int batchSize) {
+  Future<List<DatumSyncOperation<T>>> _groupOperations(List<DatumSyncOperation<T>> operations, int batchSize, EventLoopBudget budget) async {
     final result = <DatumSyncOperation<T>>[];
     var currentBatch = <DatumSyncOperation<T>>[];
 
+    final ids = <String>{};
     for (final op in operations) {
-      // A guarded edit is checked against its own base: it travels alone.
-      final batchable = currentBatch.isEmpty || (!_travelsAlone(op) && !_travelsAlone(currentBatch.last) && _canBatchWith(currentBatch.last, op) && currentBatch.length < batchSize);
+      // A guarded edit is checked against its own base: two edits of one row
+      // never share a batch, so the second cannot land after the first is refused.
+      final batchable = currentBatch.isEmpty || (_batchesWith(currentBatch.last, op) && currentBatch.length < batchSize && !(_inGuardedBatch(op) && ids.contains(op.entityId)));
       if (!batchable) {
         result.add(_collapseBatch(currentBatch));
         currentBatch = [];
+        ids.clear();
       }
       currentBatch.add(op);
+      ids.add(op.entityId);
+      await budget.pause();
     }
 
     if (currentBatch.isNotEmpty) result.add(_collapseBatch(currentBatch));
@@ -1681,24 +1722,30 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
     );
 
     try {
-      final refused = await DatumWriteContext.run([for (final op in batch.operations) op.id], () => _sendBatch(batch));
+      final (:refused, :missing) = await DatumWriteContext.run([for (final op in batch.operations) op.id], () => _sendBatch(batch));
 
       // A dequeue may be a store write that completes at once (a SQLite commit).
       final budget = EventLoopBudget();
+      final gone = <DatumSyncOperation<T>>[];
       for (final op in batch.operations) {
         if (refused.contains(op.entityId)) {
           _refuse(op);
-          continue;
+        } else if (missing.contains(op.entityId)) {
+          gone.add(op);
+        } else {
+          await queueManager.dequeue(op.id);
+          _notifyPostOperationObservers(op, success: true);
+          await budget.pause();
         }
-        await queueManager.dequeue(op.id);
-        _notifyPostOperationObservers(op, success: true);
-        await budget.pause();
       }
+      // Rows gone remotely: each edit goes again on its own, which recreates
+      // the row. Not through the batch fallback: the other edits are applied.
+      if (gone.isNotEmpty) await _processIndividually(DatumSyncBatchOperation<T>(operations: gone), generatedEvents);
 
       if (!statusSignal.disposed) {
         statusSignal.set(
           statusSignal.peek().copyWith(
-            syncedCount: statusSignal.peek().syncedCount + batch.operations.length - refused.length,
+            syncedCount: statusSignal.peek().syncedCount + batch.operations.length - refused.length - missing.length,
           ),
         );
       }
@@ -1716,17 +1763,16 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
   }
 
   /// Runs a batch's operations one by one through the single-op path; a
-  /// permanently failed (parked) op doesn't stop its siblings.
+  /// permanently failed (parked) op doesn't stop its siblings and counts as
+  /// failed. An expired session stops at once.
   Future<int> _processIndividually(DatumSyncBatchOperation<T> batch, List<DatumSyncEvent<T>> generatedEvents) async {
     var bytes = 0;
     for (final op in batch.operations) {
       try {
         bytes += await _processPendingOperation(op, generatedEvents: generatedEvents);
       } on SyncExceptionWithEvents<T> catch (permanent) {
-        logger.warn(
-          'Operation ${op.id} in batch ${batch.id} failed permanently '
-          '(${permanent.originalError}); continuing with remaining siblings.',
-        );
+        if (permanent.originalError is AuthenticationException) rethrow;
+        logger.warn('Operation ${op.id} in batch ${batch.id} failed permanently (${permanent.originalError}); continuing with remaining siblings.');
       }
     }
     return bytes;

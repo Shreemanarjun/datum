@@ -114,7 +114,7 @@ void main() {
     // These count store reads on the cached path, which the check re-reads.
     setUp(() => DatumSyncEngine.verifiesContentHash = false);
     tearDown(() {
-      DatumSyncEngine.verifiesContentHash = true;
+      DatumSyncEngine.verifiesContentHash = null;
       return manager.dispose();
     });
 

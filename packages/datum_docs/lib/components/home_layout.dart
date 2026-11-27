@@ -37,7 +37,7 @@ class HomeLayout extends PageLayoutBase {
         Component.text(', one type-safe API.'),
       ]),
       div(classes: 'home-hero-badges', [
-        span(classes: 'home-badge', [Component.text('v1.1.0')]),
+        span(classes: 'home-badge', [Component.text('v2.0.0')]),
         span(classes: 'home-badge', [Component.text('MIT licensed')]),
         span(classes: 'home-badge', [Component.text('Pure client library')]),
         span(classes: 'home-badge', [Component.text('100% test coverage')]),

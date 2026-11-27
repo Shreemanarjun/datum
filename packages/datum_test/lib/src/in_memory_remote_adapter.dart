@@ -29,12 +29,14 @@ class InMemoryRemoteBackend {
     _faults.clear();
   }
 
-  void _maybeFail(String entityId) {
+  /// Throws the injected fault for [entityId]; a bulk call that fails as a
+  /// whole leaves it to [consume] by the per-row retry.
+  void _maybeFail(String entityId, {bool consume = true}) {
     final fault = _faults[entityId];
     if (fault == null) return;
-    if (fault.times <= 1) {
+    if (consume && fault.times <= 1) {
       _faults.remove(entityId);
-    } else {
+    } else if (consume) {
       _faults[entityId] = (status: fault.status, times: fault.times - 1);
     }
     throw switch (fault.status) {
@@ -169,7 +171,7 @@ class InMemoryRemoteAdapter<T extends DatumEntityInterface>
 /// edit of a row that has moved past the version the edit started from.
 class GuardedInMemoryRemoteAdapter<T extends DatumEntityInterface>
     extends InMemoryRemoteAdapter<T>
-    with GuardedWriteCapable<T> {
+    with GuardedWriteCapable<T>, GuardedBatchWriteCapable<T> {
   GuardedInMemoryRemoteAdapter({required super.backend, required super.fromMap});
 
   /// The stored row [id], checked against [baseVersion]. No await between
@@ -208,6 +210,29 @@ class GuardedInMemoryRemoteAdapter<T extends DatumEntityInterface>
     required int baseVersion,
     String? userId,
   }) async => _unchanged(id, baseVersion, userId).addAll(delta);
+
+  @override
+  Future<({Set<String> refused, Set<String> missing})> patchAllIfUnchanged(List<GuardedPatch> patches) async {
+    final refused = <String>{}, missing = <String>{};
+    final writes = <(Map<String, dynamic>, Map<String, dynamic>)>[];
+    // Every row is checked before any is written: a throw changes nothing.
+    for (final patch in patches) {
+      backend._maybeFail(patch.id, consume: false);
+    }
+    for (final patch in patches) {
+      try {
+        writes.add((_unchanged(patch.id, patch.baseVersion, patch.userId), patch.delta));
+      } on EntityNotFoundException {
+        missing.add(patch.id);
+      } on ConflictException {
+        refused.add(patch.id);
+      }
+    }
+    for (final (row, delta) in writes) {
+      row.addAll(delta);
+    }
+    return (refused: refused, missing: missing);
+  }
 
   @override
   Future<void> deleteIfUnchanged(

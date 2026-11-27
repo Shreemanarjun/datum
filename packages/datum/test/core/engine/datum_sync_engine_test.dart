@@ -108,7 +108,6 @@ void main() {
       eventController: eventController,
       statusSignal: statusSubject,
       metadataSignal: metadataSubject,
-      isolateHelper: const IsolateHelper(),
     );
   });
 
@@ -174,7 +173,6 @@ void main() {
         eventController: eventController,
         statusSignal: statusSubject,
         metadataSignal: metadataSubject,
-        isolateHelper: const IsolateHelper(),
       );
 
       final remoteItems = [

@@ -12,7 +12,6 @@ import 'auto_start_sync_test.dart';
 import 'datum_config_test.dart';
 import '../mocks/forward_bulk_writes.dart';
 
-class MockIsolateHelper extends Mock implements IsolateHelper {}
 
 class MockLocalAdapter<T extends DatumEntityInterface> extends Mock with ForwardBulkWrites<T> implements LocalAdapter<T> {}
 
@@ -31,7 +30,6 @@ void main() {
     late StreamController<DatumSyncEvent<TestEntity>> eventController;
     late Signal<DatumSyncStatusSnapshot> statusSubject;
     late Signal<DatumSyncMetadata?> metadataSubject;
-    late MockIsolateHelper isolateHelper;
     late MockLogger logger;
     late DatumSyncEngine<TestEntity> syncEngine;
 
@@ -89,7 +87,6 @@ void main() {
       );
       logger = MockLogger();
       metadataSubject = signal<DatumSyncMetadata?>(null);
-      isolateHelper = MockIsolateHelper();
 
       syncEngine = DatumSyncEngine<TestEntity>(
         localAdapter: localAdapter,
@@ -103,7 +100,6 @@ void main() {
         eventController: eventController,
         statusSignal: statusSubject,
         metadataSignal: metadataSubject,
-        isolateHelper: isolateHelper,
       );
 
       // Add default stubs for methods called during sync
@@ -523,7 +519,6 @@ void main() {
           eventController: eventController,
           statusSignal: statusSubject,
           metadataSignal: metadataSubject,
-          isolateHelper: isolateHelper,
         );
 
         // Act
@@ -560,7 +555,6 @@ void main() {
             eventController: eventController,
             statusSignal: statusSubject,
             metadataSignal: metadataSubject,
-            isolateHelper: isolateHelper,
           );
 
           // Act
@@ -603,7 +597,6 @@ void main() {
           eventController: eventController,
           statusSignal: statusSubject,
           metadataSignal: metadataSubject,
-          isolateHelper: isolateHelper,
         );
 
         // Act & Assert
@@ -736,7 +729,6 @@ void main() {
     late StreamController<DatumSyncEvent<TestEntity>> eventController;
     late Signal<DatumSyncStatusSnapshot> statusSubject;
     late Signal<DatumSyncMetadata?> metadataSubject;
-    late MockIsolateHelper isolateHelper;
     late MockLogger logger;
     late MockDatumObserver<TestEntity> localObserver;
     late MockGlobalDatumObserver globalObserver;
@@ -798,7 +790,6 @@ void main() {
       );
       logger = MockLogger();
       metadataSubject = signal<DatumSyncMetadata?>(null);
-      isolateHelper = MockIsolateHelper();
 
       syncEngine = DatumSyncEngine<TestEntity>(
         localAdapter: localAdapter,
@@ -812,7 +803,6 @@ void main() {
         eventController: eventController,
         statusSignal: statusSubject,
         metadataSignal: metadataSubject,
-        isolateHelper: isolateHelper,
         localObservers: [localObserver],
         globalObservers: [globalObserver],
       );

@@ -92,7 +92,6 @@ void main() {
           eventController: StreamController<DatumSyncEvent<TestDatumEntity>>.broadcast(),
           statusSignal: signal(DatumSyncStatusSnapshot.initial('u1')),
           metadataSignal: signal<DatumSyncMetadata?>(const DatumSyncMetadata(userId: 'u1')),
-          isolateHelper: const IsolateHelper(),
           localObservers: [],
           globalObservers: [],
           deviceId: 'device-1',

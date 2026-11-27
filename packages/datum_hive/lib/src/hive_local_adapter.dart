@@ -122,7 +122,7 @@ class HiveLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T> w
   Future<List<T>> readAll({String? userId}) async {
     // ponytail: parses every row to read its owner (map key names vary, e.g.
     // generated entities store `user_id`); index by box-key prefix if huge.
-    final all = (entityBox.values).map((map) => fromMap(_normalizeMap(map)));
+    final all = await EventLoopBudget().mapAll(entityBox.values.toList(), (map) => fromMap(_normalizeMap(map)));
     return [for (final e in all) if (userId == null || e.userId == userId) e];
   }
 
@@ -228,9 +228,15 @@ class HiveLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T> w
 
   @override
   Future<List<DatumSyncOperation<T>>> getPendingOperations(String userId) async {
-    final rows = (pendingOpsBox.values).where((row) => row[_ownerKey] == userId).toList()
-      ..sort((a, b) => (a[_seqKey] as int).compareTo(b[_seqKey] as int));
-    return [for (final row in rows) DatumSyncOperation.fromMap(_normalizeMap(row), fromMap)];
+    // Filtered with pauses and sorted on plain ints: a long queue never holds a frame.
+    final budget = EventLoopBudget();
+    final owned = <(int, Map<dynamic, dynamic>)>[];
+    for (final row in pendingOpsBox.values) {
+      if (row[_ownerKey] == userId) owned.add((row[_seqKey] as int, row));
+      if (budget.due) await budget.pause();
+    }
+    owned.sort((a, b) => a.$1.compareTo(b.$1));
+    return budget.mapAll(owned, (entry) => DatumSyncOperation.fromMap(_normalizeMap(entry.$2), fromMap));
   }
 
   @override

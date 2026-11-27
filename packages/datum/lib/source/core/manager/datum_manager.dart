@@ -180,12 +180,8 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
   /// the engine never re-reads the store for the content hash.
   MetadataHashCache get _metadataHashCache => _cacheCoordinator.metadataHashCache;
 
-  /// Drops the cached sync-metadata content hash for [userId]: the next sync
-  /// recomputes it from the store.
-  ///
-  /// For a write the manager cannot follow row by row: other managers
-  /// (cascade deletes touch foreign adapters directly) and code that writes
-  /// to the local store out-of-band call it.
+  /// Drops the cached content hash for [userId], for writes the manager cannot
+  /// follow row by row (cascade deletes, out-of-band store writes).
   void invalidateMetadataHash(String userId) => _metadataHashCache.invalidate(userId);
 
   /// Gets the sync engine, initializing it lazily if needed.
@@ -203,10 +199,14 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
       eventController: _eventController,
       statusSignal: _status,
       metadataSignal: _metadata,
-      isolateHelper: _isolateHelper,
       localObservers: _localObservers.map((w) => w.target).whereType<DatumObserver<T>>().toList(),
       globalObservers: _globalObservers.map((w) => w.target).whereType<GlobalDatumObserver>().toList(),
       deviceId: deviceId,
+      onLocalWrites: (rows) {
+        for (final row in rows) {
+          _recordLocalEcho(row.id, row);
+        }
+      },
     );
     return _syncEngine!;
   }
@@ -271,10 +271,7 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
   /// Emits `null` if no auto-sync is scheduled.
   Stream<DateTime?> get watchNextSyncTime => watchSignal(_nextSyncTime);
 
-  /// A stream that emits the [Duration] until the next scheduled auto-sync.
-  ///
-  /// Emits `null` if no auto-sync is scheduled. The duration will decrease
-  /// over time and the stream will emit new values periodically.
+  /// The time until the next scheduled auto-sync; null when none is scheduled.
   Stream<Duration?> get watchNextSyncDuration => Stream<Duration?>.multi((listener) {
         Timer? ticker;
         final stop = _nextSyncTime.subscribe((nextSync) {
@@ -403,8 +400,6 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
 
     _authStateSubscription = config.authState?.where((signedIn) => signedIn).listen((_) => _resumeAfterSignIn());
 
-    // Subscribe to internal events to notify observers
-    // _listenToEvents(); // This is now handled synchronously in synchronize()
   }
 
   Future<void> _runSchemaMigrations() async {
@@ -450,10 +445,8 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     await _runAutoMigration();
   }
 
-  /// The opt-in auto-migration pass: after the manual version chain, the
-  /// store's shape is reconciled with the declared [DatumConfig.schema].
-  /// Failures surface through the same [MigrationErrorHandler] /
-  /// [MigrationException] path as manual migrations.
+  /// Opt-in: after the manual chain, reconciles the store with [DatumConfig.schema];
+  /// failures surface like manual migration failures.
   Future<void> _runAutoMigration() async {
     final schema = config.schema;
     if (schema == null || !config.autoMigrate) return;
@@ -600,11 +593,8 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     final expiry = DateTime.now().subtract(config.changeCacheDuration);
     if (_lastExpirySweep.isBefore(expiry)) _cleanupChangeCache();
 
-    // 2. Filter out changes that have been recently processed or that are
-    // the adapter's echo of a write THIS manager just performed. The key is
-    // a content fingerprint (id + version + modifiedAt), never the bare
-    // entity id — keying by id alone silently dropped legitimate remote
-    // updates arriving within the cache window of an unrelated local write.
+    // 2. Drop recently seen changes and the echo of this manager's own writes, keyed
+    // by content fingerprint: keying by id dropped real remote updates.
     final newChanges = changes.whereNot((c) {
       final isRecent = _recentChangeCache[_fingerprintOf(c)]?.isBefore(expiry) == false;
       if (isRecent) {
@@ -678,10 +668,8 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     }
   }
 
-  /// Screens changes from the remote feed by the rules of a pull (see
-  /// `DatumSyncEngine.screenRemoteChanges`). Returns the changes to save as
-  /// they are (deletes pass through) and the ones a conflict resolver has
-  /// already taken into the local store.
+  /// Screens feed changes like a pull: returns those to save as-is and those a
+  /// conflict resolver already wrote locally.
   Future<({List<DatumChangeDetail<T>> save, List<DatumChangeDetail<T>> taken})> _screenLiveChanges(List<DatumChangeDetail<T>> changes) async {
     final toSave = Set<T>.identity();
     final resolvedHere = <String>{};
@@ -746,12 +734,8 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
   /// Users this manager is keeping in sync automatically.
   Set<String> get autoSyncUserIds => {..._autoSyncRuns.keys};
 
-  /// Content fingerprint identifying one exact state of an entity —
-  /// the dedupe key for external changes and for recognizing the adapter's
-  /// echo of this manager's own writes (see [_recordLocalEcho]).
-  ///
-  /// A delete is keyed apart from an upsert of the same state. The time is
-  /// keyed in milliseconds, not as text: a feed may return it in UTC.
+  /// Fingerprint of one exact entity state (dedupe and echo key); deletes key apart,
+  /// time in ms since a feed may return it in UTC.
   String _changeFingerprint(String entityId, T? data, {bool deleted = false}) {
     final state = data == null ? '' : ':${data.version}:${data.modifiedAt.millisecondsSinceEpoch}';
     return deleted ? '$entityId:deleted$state' : '$entityId$state';
@@ -759,10 +743,8 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
 
   String _fingerprintOf(DatumChangeDetail<T> change) => _changeFingerprint(change.entityId, change.data, deleted: change.type == DatumOperationType.delete);
 
-  /// Records the fingerprint of a write this manager just performed, so the
-  /// local adapter's change-stream echo of it is dropped instead of being
-  /// re-pushed (which re-ran pre-save middleware — double-encrypting with
-  /// non-idempotent transforms — and enqueued duplicate sync operations).
+  /// Records this manager's own write so the adapter echo is not re-pushed
+  /// (which re-ran middleware and enqueued duplicate operations).
   void _recordLocalEcho(String entityId, T? data, {bool deleted = false}) {
     _recentChangeCache[_changeFingerprint(entityId, data, deleted: deleted)] = DateTime.now();
     // The row exists (again): a later delete of it is news, not a repeat.
@@ -825,10 +807,8 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
 
     var transformed = await _applyPreSaveTransforms(item);
 
-    // Automatically increment vector clock if deviceId is available — but
-    // only for locally-originated writes. A remote-sourced save is another
-    // device's edit being applied here; claiming a local causal step for it
-    // makes every subsequent legitimate remote update look concurrent.
+    // Only local writes bump the clock: claiming a step for a remote save makes
+    // later remote updates look concurrent.
     if (deviceId != null && source == DataSource.local) {
       transformed = transformed.incrementClock(deviceId!) as T;
     }
@@ -996,12 +976,7 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     return transformed;
   }
 
-  /// Saves an entity locally and immediately triggers a synchronization.
-  ///
-  /// This is useful for operations that require immediate confirmation from the
-  /// remote server. It combines `push()` and `synchronize()` into a single call.
-  ///
-  /// Returns a tuple containing the locally saved entity and the sync result.
+  /// Saves locally, then syncs at once; returns the saved entity and the sync result.
   Future<(T, DatumSyncResult<T>)> pushAndSync({
     required T item,
     required String userId,
@@ -1038,14 +1013,7 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     return savedItems;
   }
 
-  /// Reads a single entity by its ID from the primary local adapter.
-  /// Reads a single entity by its ID from the primary local adapter.
-  ///
-  /// Soft-delete tombstones (`isDeleted: true`) are treated as absent unless
-  /// [includeDeleted] is true — a deleted entity should be gone from the
-  /// app's perspective while the tombstone still syncs underneath.
-  ///
-  /// The [withRelated] parameter allows eager loading of related entities.
+  /// Reads one entity; tombstones count as absent unless [includeDeleted].
   @override
   Future<T?> read(String id, {String? userId, List<String> withRelated = const [], bool includeDeleted = false}) async {
     _ensureInitialized();
@@ -1058,11 +1026,8 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     var entity = await localAdapter.read(id, userId: userId);
     if (!includeDeleted && (entity?.isDeleted ?? false)) entity = null;
 
-    // Only cache POSITIVE existence. Caching a negative (absent) result caused
-    // stale reads in offline-first/realtime scenarios: once an entity was cached
-    // as "does not exist", data that later arrived via sync or a realtime push
-    // was never observed, breaking delete/conflict resolution and reactive
-    // reads. A positive entry is safe because reads always re-fetch the row.
+    // Cache only positive existence: a cached absence hid rows that later arrived
+    // by sync or realtime push.
     if (entity != null) {
       _cacheCoordinator.entityExistenceCache[cacheKey] = true;
       _logger.debug('Cached entity existence for key: $cacheKey (exists: true)');
@@ -1077,11 +1042,7 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     return _applyPostFetchTransforms(entity);
   }
 
-  /// Reads all entities from the primary local adapter.
-  ///
-  /// Soft-delete tombstones are excluded unless [includeDeleted] is true.
-  ///
-  /// The [withRelated] parameter allows eager loading of related entities.
+  /// Reads every entity; tombstones are excluded unless [includeDeleted].
   Future<List<T>> readAll({String? userId, List<String> withRelated = const [], bool includeDeleted = false}) async {
     _ensureInitialized();
     var entities = await localAdapter.readAll(userId: userId);
@@ -1107,20 +1068,14 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     return transformedEntities;
   }
 
-  /// Returns whether an entity with [id] exists in local storage.
-  ///
-  /// A convenience for `await read(id) != null` that skips relation loading and
-  /// post-fetch transforms.
+  /// Whether [id] exists locally, without loading relations or transforms.
   Future<bool> exists(String id, {String? userId}) async {
     _ensureInitialized();
     return (await localAdapter.read(id, userId: userId)) != null;
   }
 
-  /// Counts entities matching an optional [query].
-  ///
-  /// Convenience for the common `readAll()/query().length` pattern. Note it
-  /// hydrates the matching entities; for large datasets prefer a native count
-  /// via [rawQuery] with a `COUNT(*)` on a `RawQueryCapable` adapter.
+  /// Counts entities matching [query]; hydrates them, so use [rawQuery] `COUNT(*)`
+  /// for large sets.
   Future<int> count({
     DatumQuery? query,
     DataSource source = DataSource.local,
@@ -1134,12 +1089,7 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     return (await this.query(query, source: source, userId: userId)).length;
   }
 
-  /// Watches all entities from the local adapter, emitting a new list on any change.
-  ///
-  /// The [includeInitialData] parameter controls whether the stream should
-  /// immediately emit the current list of all items. Defaults to `true`.
-  /// If `false`, the stream will only emit when a change occurs.
-  /// Returns null if the adapter does not support reactive queries.
+  /// Emits every entity on any change; null when the adapter is not reactive.
   Stream<List<T>> watchAll({String? userId, bool includeInitialData = true, List<String> withRelated = const [], bool includeDeleted = false}) {
     _ensureInitialized();
     final adapterStream = localAdapter.watchAll(userId: userId, includeInitialData: includeInitialData);
@@ -1168,10 +1118,7 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     });
   }
 
-  /// Watches a single entity by its ID, emitting the item on change or null if deleted.
-  /// A soft-delete tombstone emits null like a hard delete would, unless
-  /// [includeDeleted] is true.
-  /// Returns null if the adapter does not support reactive queries.
+  /// Emits the entity on change, null once deleted; null when the adapter is not reactive.
   Stream<T?> watchById(String id, {String? userId, bool includeDeleted = false}) {
     _ensureInitialized();
     final adapterStream = localAdapter.watchById(id, userId: userId);
@@ -1233,13 +1180,8 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     });
   }
 
-  /// Executes a one-time query against the specified data source.
-  ///
-  /// This provides a powerful way to fetch filtered and sorted data directly
-  /// from either the local or remote adapter without relying on reactive streams.
-  /// [source] defaults to [DataSource.local] (the common offline-first case).
-  /// Whether any filter (nested composites included) references `isDeleted` —
-  /// such a query states explicit intent about tombstones and is not rewritten.
+  /// Whether any filter, nested ones included, names `isDeleted`: such a query
+  /// states its own intent about tombstones and is not rewritten.
   static bool _mentionsIsDeleted(List<FilterCondition> filters) => filters.any(
         (condition) => switch (condition) {
           Filter() => condition.field == 'isDeleted',
@@ -1285,20 +1227,16 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
   }) async {
     _ensureInitialized();
 
-    // Tombstones are filtered via query pushdown so limit/offset count only
-    // live rows. Remote queries are passed through untouched — translation
-    // capabilities vary by remote adapter.
-    // A query that names `isDeleted` itself states its intent about tombstones.
+    // Tombstones are filtered by pushdown so limit/offset count live rows only;
+    // remote queries and queries naming `isDeleted` pass through.
     final hideTombstones = !includeDeleted && source == DataSource.local && !_mentionsIsDeleted(query.filters);
     if (hideTombstones) query = _excludeTombstones(query);
 
     // Create a cache key for this query
     final cacheKey = _cacheCoordinator.createQueryCacheKey(query, source, userId);
 
-    // Local query caching is opt-in (config.enableQueryCache, default false):
-    // the local DB is already fast, and caching returned shared, mutable
-    // instances that could go stale (external sync/realtime writes) and break
-    // reactive updates. Only for local queries without related entities.
+    // Opt-in: cached instances are shared and mutable, and go stale under
+    // sync or realtime writes.
     final useQueryCache = config.enableQueryCache && source == DataSource.local && query.withRelated.isEmpty;
     if (useQueryCache) {
       final cached = _cacheCoordinator.getCachedQuery(cacheKey);
@@ -1327,13 +1265,8 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     return transformedEntities;
   }
 
-  /// Runs [query] using a [DataFetchStrategy], removing the repetitive
-  /// "try local, then fall back to remote" boilerplate (#17).
-  ///
-  /// - [DataFetchStrategy.localOnly] / [DataFetchStrategy.remoteOnly]: single source.
-  /// - [DataFetchStrategy.localFirst]: local first; if empty, fetch remote
-  ///   (and, when [persistRemoteResults] is true, best-effort save them locally).
-  /// - [DataFetchStrategy.remoteFirst]: remote first; on error, fall back to local.
+  /// Runs [query] by [DataFetchStrategy]: one source, local then remote when empty
+  /// (saving when [persistRemoteResults]), or remote then local on error.
   Future<List<T>> fetch(
     DatumQuery query, {
     DataFetchStrategy strategy = DataFetchStrategy.localFirst,
@@ -1409,12 +1342,8 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     }
   }
 
-  /// Executes an adapter-aware raw query for projections/aggregations without
-  /// hydrating entities (#11), dispatching to the local or remote adapter.
-  ///
-  /// Returns raw rows. Throws [UnsupportedError] if the target adapter does not
-  /// mix in `RawQueryCapable` — check `manager.localAdapter is RawQueryCapable`
-  /// first if unsure.
+  /// Raw rows for projections and aggregates, without hydrating entities; throws
+  /// [UnsupportedError] when the adapter is not `RawQueryCapable`.
   Future<List<DatumRawRow>> rawQuery(
     DatumRawQuery query, {
     DataSource source = DataSource.local,
@@ -1450,10 +1379,7 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
   /// resolving nested relation paths.
   Future<void> _fetchAndStitchRelations(List<T> entities, List<String> relations, DataSource source, String? userId) => _relationLoader.fetchAndStitchRelations(entities, relations, source, userId);
 
-  /// Deletes an entity by its ID from all local and remote adapters.
-  ///
-  /// The [behavior] parameter allows overriding the global [DatumConfig.deleteBehavior]
-  /// for this specific delete operation. If null, the global config value is used.
+  /// Deletes [id] locally and remotely; [behavior] overrides [DatumConfig.deleteBehavior].
   Future<bool> delete({
     required String id,
     required String userId,
@@ -1679,16 +1605,7 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
   /// Completes when every sync that is running now has ended, however.
   Future<void> _runningSyncs() => Future.wait([for (final s in _inFlightSyncs) s.then<void>((_) {}, onError: (_) {})]);
 
-  /// Deletes an entity locally and immediately triggers a synchronization.
-  ///
-  /// This is useful for ensuring a delete operation is persisted to the remote
-  /// server as soon as possible.
-  ///
-  /// The [behavior] parameter allows overriding the global [DatumConfig.deleteBehavior]
-  /// for this specific delete operation. If null, the global config value is used.
-  ///
-  /// Returns a tuple containing a boolean indicating if the local delete was
-  /// successful and the result of the subsequent synchronization.
+  /// Deletes locally, then syncs at once; [behavior] overrides [DatumConfig.deleteBehavior].
   Future<(bool, DatumSyncResult<T>)> deleteAndSync({
     required String id,
     required String userId,
@@ -1701,17 +1618,7 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     return (wasDeleted, syncResult);
   }
 
-  /// Deletes an entity with cascading behavior based on relationship configurations.
-  ///
-  /// This method respects the [CascadeDeleteBehavior] configured on each relationship:
-  /// - [CascadeDeleteBehavior.cascade]: Related entities are also deleted
-  /// - [CascadeDeleteBehavior.restrict]: Delete fails if related entities exist
-  /// - [CascadeDeleteBehavior.setNull]: Foreign keys are set to null (BelongsTo only)
-  /// - [CascadeDeleteBehavior.none]: No cascading behavior (default)
-  ///
-  /// The method performs deletes in dependency order to avoid foreign key constraint violations.
-  /// [options] adds a dry run, progress, cancellation, a timeout and partial deletes.
-  ///
+  /// Deletes along each relationship's [CascadeDeleteBehavior], in dependency order.
   /// Returns a [CascadeSuccess], or a [CascadeFailure] that says why.
   Future<CascadeResult<T>> cascadeDelete({
     required String id,
@@ -1777,10 +1684,7 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     return result;
   }
 
-  /// Executes a block of code within a single atomic transaction.
-  ///
-  /// This is crucial for multi-step processes where all steps must succeed or
-  /// fail together. This mainly delegates to the local adapter.
+  /// Runs [action] in one local-adapter transaction: all steps succeed or none.
   Future<R> transaction<R>(Future<R> Function() action) async {
     _ensureInitialized();
     try {
@@ -1934,18 +1838,7 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     return true;
   }
 
-  /// DEPRECATED: This method will be removed in a future version. Use the `withRelated` parameter in the `query` method for eager loading, or the `fetch()` method on the relation object for lazy loading.
-  /// Fetches related entities for a given parent entity.
-  ///
-  /// - [parent]: The entity instance for which to fetch related data. This
-  ///   must be an instance of [RelationalDatumEntity].
-  /// - [relationName]: The name of the relation to fetch, as defined in the
-  ///   parent's `belongsTo` or `manyToMany` maps.
-  /// - [source]: The [DataSource] to fetch from (defaults to `local`).
-  ///
-  /// Returns a list of the related entities. Throws an [ArgumentError] if the
-  /// parent is not a [RelationalDatumEntity], or an [Exception] if the
-  /// relation name is not defined on the parent.
+  /// Deprecated: use `withRelated` on `query` or the relation's `fetch()`.
   Future<List<R>> fetchRelated<R extends DatumEntityInterface>(
     T parent,
     String relationName, {
@@ -1955,18 +1848,7 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     return _relationLoader.fetchRelated<R>(parent, relationName, source: source);
   }
 
-  /// DEPRECATED: This method will be removed in a future version. Use the `withRelated` parameter in the `query` method for eager loading, or the `fetch()` method on the relation object for lazy loading.
-  /// Reactively watches related entities for a given parent entity.
-  ///
-  /// This method provides a stream of related entities that automatically
-  /// updates when the underlying data changes.
-  ///
-  /// - [parent]: The entity instance for which to watch related data.
-  /// - [relationName]: The name of the relation to watch.
-  ///
-  /// Returns a `Stream<List<R>>` of the related entities, or `null` if the
-  /// adapter does not support reactive queries. Throws an error if the
-  /// relation is not defined.
+  /// Deprecated: use `withRelated` on `watchQuery` or the relation's `watch()`.
   Stream<List<R>>? watchRelated<R extends DatumEntityInterface>(
     T parent,
     String relationName,
@@ -2052,10 +1934,7 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
         } on Object catch (e, stack) {
           _pauseIfSessionExpired(userId, e);
           _retryWhenServerAsks(userId, e);
-          // Delegate to the shared handler: it processes the events carried
-          // inside a SyncExceptionWithEvents and rethrows the original error
-          // WITH its original stack trace (the previous inline duplicate of
-          // this logic dropped the trace via a bare `throw e.originalError`).
+          // The shared handler keeps the original stack trace.
           SyncErrorHandler.handleManagerSyncErrorSync<T>(e, stack, const [], _processSyncEvents);
         }
       },
@@ -2172,16 +2051,7 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     }
   }
 
-  /// Switches the active user with configurable handling of unsynced data.
-  ///
-  /// **Strategies:**
-  /// - [UserSwitchStrategy.syncThenSwitch]: Sync old user before switching
-  /// - [UserSwitchStrategy.clearAndFetch]: Clear new user's local data
-  /// - [UserSwitchStrategy.promptIfUnsyncedData]: Fail if old user has
-  ///   pending ops
-  /// - [UserSwitchStrategy.keepLocal]: Switch without modifications
-  ///
-  /// Returns [DatumUserSwitchResult] indicating success or failure with details.
+  /// Switches the active user, handling unsynced data by [UserSwitchStrategy].
   Future<DatumUserSwitchResult> switchUser({
     required String? oldUserId,
     required String newUserId,
@@ -2273,10 +2143,8 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     }
   }
 
-  /// Starts automatic periodic synchronization for the specified user.
-  ///
-  /// Uses [interval] if provided, otherwise uses [DatumConfig.autoSyncInterval].
-  /// Automatically stops any existing auto-sync for the same user.
+  /// Starts periodic sync for [userId], replacing any running one; [interval]
+  /// defaults to [DatumConfig.autoSyncInterval].
   void startAutoSync(String userId, {Duration? interval}) {
     _ensureInitialized();
 
@@ -2373,10 +2241,7 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     _updateNextSyncTime();
   }
 
-  /// Updates the global next sync time based on all active auto-sync timers.
-  ///
-  /// If no timers are active, sets the next sync time to null.
-  /// If timers are active, calculates the earliest next sync time.
+  /// Sets the global next sync time to the earliest active timer, or null.
   void _updateNextSyncTime() {
     if (_nextSyncTime.disposed) return;
 
@@ -2394,30 +2259,14 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     _nextSyncTime.set(nextSyncTime);
   }
 
-  /// Unsubscribes from remote change events.
-  ///
-  /// This method stops the manager from listening to remote change notifications,
-  /// which can be useful for reducing network activity or preventing
-  /// unnecessary processing during certain application states (e.g., when the app
-  /// is in background or when you want to temporarily ignore remote updates).
-  ///
-  /// Call [resubscribeToRemoteChanges] to re-enable remote change listening.
-  ///
-  /// Note: This only affects remote change subscriptions and does not
-  /// impact local change processing or synchronization operations.
+  /// Stops applying remote change events until [resubscribeToRemoteChanges];
+  /// local changes and sync are unaffected.
   Future<void> unsubscribeFromRemoteChanges() async {
     await remoteAdapter.unsubscribeFromChanges();
     _isSubscribedToRemoteChanges = false;
   }
 
-  /// Re-subscribes to remote change events.
-  ///
-  /// This method re-enables listening to remote change notifications
-  /// after a previous call to [unsubscribeFromRemoteChanges]. This restores
-  /// the normal flow of remote change events being processed and applied locally.
-  ///
-  /// Note: This only affects remote change subscriptions and does not
-  /// impact local change processing or synchronization operations.
+  /// Resumes remote change events after [unsubscribeFromRemoteChanges].
   Future<void> resubscribeToRemoteChanges() async {
     await remoteAdapter.resubscribeToChanges();
     _isSubscribedToRemoteChanges = true;
@@ -2432,13 +2281,7 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
   /// Gets cache statistics for monitoring and debugging.
   Map<String, int> getCacheStats() => _cacheCoordinator.getCacheStats();
 
-  /// Refreshes all reactive streams by clearing caches and forcing streams to
-  /// re-evaluate their data. This is useful when external state changes
-  /// (like user switches) require all streams to refresh their data.
-  ///
-  /// This method clears internal caches and forces reactive streams to emit
-  /// fresh data on their next evaluation. For adapters with reactive streams,
-  /// this ensures that streams show the most current data after state changes.
+  /// Clears caches so every reactive stream re-reads, e.g. after a user switch.
   Future<void> refreshStreams() async {
     _ensureInitialized();
 
@@ -2689,10 +2532,7 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     );
   }
 
-  /// Fetches sync metadata from the remote server for this entity type.
-  ///
-  /// This is a convenience method that calls [RemoteAdapter.getSyncMetadata].
-  /// Returns null if no metadata exists or if the remote adapter doesn't support this operation.
+  /// The remote sync metadata for this type; null when absent or unsupported.
   Future<DatumSyncMetadata?> getRemoteSyncMetadata(String userId) async {
     _ensureInitialized();
     return remoteAdapter.getSyncMetadata(userId);
@@ -2704,18 +2544,12 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     return _syncEngineInstance.checkHealth();
   }
 
-  /// Pauses all synchronization activity for this manager.
-  ///
-  /// While paused, any calls to `synchronize()` will be skipped immediately.
-  /// This also stops any running auto-sync timers for this manager.
+  /// Pauses all sync: `synchronize()` returns at once and auto-sync timers stop.
   void pauseSync() {
     final status = currentStatus;
     _prePauseStatus = status.status;
-    // Remember which users had active auto-sync timers, then cancel the timers
-    // WITHOUT going through stopAutoSync() (which would clear the very list we
-    // just populated once _isSyncPaused is set). This makes pause/resume robust
-    // regardless of statement ordering.
-    // Includes users whose sync is in flight (their timer is not in the map).
+    // Cancel timers directly, not via stopAutoSync(), which would clear the list
+    // of users to resume; includes users whose sync is in flight.
     _pausedAutoSyncIntervals.addAll({for (final MapEntry(:key, :value) in _autoSyncRuns.entries) key: value.interval});
     _pausedAutoSyncUserIds.addAll(_autoSyncRuns.keys);
     _autoSyncRuns.clear();
@@ -2770,14 +2604,8 @@ extension DatumManagerAutoSyncInfo<T extends DatumEntityInterface> on DatumManag
     return nextTime.difference(DateTime.now());
   }
 
-  // ---------------------------------------------------------------------------
-  // Result-returning ("tryX") API.
-  //
-  // These mirror the throwing CRUD/query/sync methods but return a
-  // [DatumEither] with a typed, pattern-matchable [DatumError] on failure,
-  // so callers can handle errors exhaustively without try/catch. They delegate
-  // to the throwing methods, so behavior is identical on the success path.
-  // ---------------------------------------------------------------------------
+  // Result-returning ("tryX") API: the throwing methods, with failures as a typed
+  // [DatumError] in a [DatumEither].
 
   /// Runs [action] and wraps the outcome in a [DatumEither], converting any
   /// thrown error into a [DatumError] via [DatumError.from].

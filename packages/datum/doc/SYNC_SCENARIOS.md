@@ -209,6 +209,15 @@ Suite: `datum/test/unit/live_changes_test.dart`
 - `a live change follows the pull rules: stale rows are ignored and a row competing with an unsynced edit goes to the resolver`
 - `a live change keeps the device-only fields of the row it updates`
 
+## sync.exhaustive: Every order of up to four actions
+
+Suite: `datum_test/lib/src/interleaving_exhaustive.dart`
+
+Two devices and one row; each device may edit, delete or sync. Every sequence of up to four actions runs (3,108 per configuration, from a synced row and from no row), under last write wins, remote priority and merge, pulling first and pushing first, on a remote that accepts every write and one that guards writes. After each: both devices and the remote agree, nothing is queued, another round writes nothing, a meeting of an unsynced edit with a changed row was reported as a conflict, and the final value is one somebody wrote.
+
+- `two devices agree after every order of up to $maxActions edits, deletes and syncs: ${config.label}`
+- `an unsynced edit made from a row that was since replaced at the same version is reported as a conflict`
+
 ## sync.live.http: Changes received live over a real socket, with faults
 
 Suite: `datum/test/integration/live_changes_over_http_test.dart`
@@ -419,6 +428,14 @@ Suite: `datum/example/integration_test/sync_on_device_test.dart`
 Drives the real app on a simulator or emulator against the local Supabase stack; a second client on the same account plays the other device. `flutter test integration_test/sync_on_device_test.dart -d <device> --dart-define=SUPABASE_URL=... --dart-define=SUPABASE_ANON_KEY=...` (an Android emulator needs `adb reverse tcp:54321 tcp:54321`). It checks: signing in; a task made on the device is on screen at once and uploaded by exactly one sync cycle (`Task sync N ms ↑1` stays in the strip); an edit, a new task and a delete made by the other device show up with no sync cycle (`Task live ↓1`); nothing is queued, no conflict is reported; ticking the task uploads once more on top of the other edit. Skipped without the defines.
 
 - `on a device: an edit made here uploads in one sync, and edits made elsewhere arrive live`
+
+## device.perf: On a device, frame times and memory
+
+Suite: `datum/example/integration_test/sync_perf_test.dart`
+
+Profile mode, through `flutter drive` (command in the file header): 300 rows arrive from another client, the list is scrolled, five edits upload. Frame build times (p90 under one frame, under 5% of frames over budget) and resident memory growth are asserted and printed.
+
+- `on a device: frames stay inside their budget and memory stays level while $_rows rows arrive, the list scrolls and edits upload`
 
 ## backend.supabase: Against a real Supabase (Postgres, Auth, Realtime)
 

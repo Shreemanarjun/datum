@@ -87,6 +87,7 @@ export 'source/core/sync/datum_sync_execution_strategy.dart';
 export 'source/utils/connectivity_checker.dart';
 export 'source/utils/datum_logger.dart';
 export 'source/utils/duration_formatter.dart';
+export 'source/utils/event_loop_budget.dart';
 export 'source/core/utils/hash_generator.dart';
 export 'source/core/sync/datum_sync_request_strategy.dart';
 export 'package:datum/source/core/errors/datum_exception.dart';

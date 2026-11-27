@@ -225,7 +225,7 @@ void main() {
                               fontWeight: FontWeight.w600,
                               letterSpacing: 0.025.em,
                             ),
-                            [Component.text('v1.1.0')],
+                            [Component.text('v2.0.0')],
                           ),
                           div(
                             styles: Styles(

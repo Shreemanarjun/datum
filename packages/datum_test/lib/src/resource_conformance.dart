@@ -46,7 +46,12 @@ class _Heap {
 
 /// One manager over [local] and an HTTP remote on [server]; with [live], it
 /// also reads the server's change feed.
-Future<DatumManager<ConformanceEntity>> _boot(LocalAdapter<ConformanceEntity> local, LocalSyncServer server, {DatumConfig<ConformanceEntity> config = const DatumConfig<ConformanceEntity>(enableLogging: false), bool live = false}) async {
+Future<DatumManager<ConformanceEntity>> _boot(
+  LocalAdapter<ConformanceEntity> local,
+  LocalSyncServer server, {
+  DatumConfig<ConformanceEntity> config = const DatumConfig<ConformanceEntity>(enableLogging: false),
+  bool live = false,
+}) async {
   final manager = DatumManager<ConformanceEntity>(
     localAdapter: local,
     remoteAdapter: HttpRemoteAdapter<ConformanceEntity>(baseUri: server.baseUri, fromMap: ConformanceEntity.fromMap, liveChanges: live, liveChangesUserId: _u1),
@@ -90,6 +95,7 @@ void runResourceConformanceTests({required String name, required Future<LocalAda
     _memoryAndStorageTests(server, createLocal);
     _networkAndLoopTests(server, createLocal);
     _frameTests(server, createLocal, uploadStall ?? _frame);
+    _firstSyncFrameTest(server, createLocal);
     _idleSyncTests(server, createLocal);
   });
 }
@@ -106,7 +112,12 @@ void _leakTests(LocalSyncServer server, Future<LocalAdapter<ConformanceEntity>> 
       final local = await createLocal();
       final manager = await _boot(local, server);
       await _pushAll(manager, [for (var i = 0; i < 50; i++) _item('e$i')]);
-      final subscriptions = [manager.watchAll(userId: _u1).listen((_) {}), manager.watchById('e1', userId: _u1).listen((_) {}), manager.onDataChange.listen((_) {}), manager.onSyncProgress.listen((_) {})];
+      final subscriptions = [
+        manager.watchAll(userId: _u1).listen((_) {}),
+        manager.watchById('e1', userId: _u1).listen((_) {}),
+        manager.onDataChange.listen((_) {}),
+        manager.onSyncProgress.listen((_) {}),
+      ];
       expect((await manager.synchronize(_u1)).failedCount, 0);
       manager.startAutoSync(_u1, interval: const Duration(milliseconds: 20));
       await Future<void>.delayed(const Duration(milliseconds: 60));
@@ -123,7 +134,11 @@ void _leakTests(LocalSyncServer server, Future<LocalAdapter<ConformanceEntity>> 
     final refs = await useAndDispose();
     await Future<void>.delayed(const Duration(milliseconds: 50));
     await heap.usedAfterGc();
-    expect([for (final r in refs) r.target?.runtimeType], everyElement(isNull), reason: 'manager and entities must be collectable after dispose (nothing — e.g. an adapter listener — may still reference them)');
+    expect(
+      [for (final r in refs) r.target?.runtimeType],
+      everyElement(isNull),
+      reason: 'manager and entities must be collectable after dispose (nothing — e.g. an adapter listener — may still reference them)',
+    );
   });
 
   test('no timer outlives dispose, including an in-flight auto-sync schedule', () async {
@@ -265,7 +280,7 @@ Future<DatumManager<ConformanceEntity>> _bootLargeStore(LocalSyncServer server, 
 /// asserts add re-reads the whole store on every sync.
 void _asInRelease(void Function() tests) => group('as in a release build:', () {
   setUp(() => DatumSyncEngine.verifiesContentHash = false);
-  tearDown(() => DatumSyncEngine.verifiesContentHash = true);
+  tearDown(() => DatumSyncEngine.verifiesContentHash = null);
   tests();
 });
 
@@ -342,6 +357,27 @@ void _frameTests(LocalSyncServer server, Future<LocalAdapter<ConformanceEntity>>
       }
       expect(await manager.readAll(userId: _u1), hasLength(1500));
       _expectNotHeld('500 live changes', stalls);
+    });
+  });
+}
+
+void _firstSyncFrameTest(LocalSyncServer server, Future<LocalAdapter<ConformanceEntity>> Function() createLocal) {
+  _asInRelease(() {
+    test('the first sync of a 20,000-row store never holds the event loop for 16 ms', () async {
+      final stalls = <Duration>[];
+      for (var run = 0; run < 3; run++) {
+        server
+          ..storage.clear()
+          ..metadata.clear();
+        final local = await createLocal();
+        await local.createAll([for (var i = 0; i < 20000; i++) _item('f$i')]);
+        final manager = await _boot(local, server);
+        addTearDown(manager.dispose);
+        final (result, stall) = await withLongestStall(() => manager.synchronize(_u1));
+        expect(result.failedCount, 0);
+        stalls.add(stall);
+      }
+      _expectNotHeld('first sync, 20,000 rows', stalls);
     });
   });
 }

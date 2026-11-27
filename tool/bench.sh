@@ -51,7 +51,7 @@ for ref in "$@"; do
     mkdir -p "$wt/packages/$pkg/benchmark"
     cp "$ROOT/packages/$pkg/$file" "$wt/packages/$pkg/$file"
   done
-  cp "$ROOT/packages/datum_test/lib/src/bench.dart" "$wt/packages/datum_test/lib/src/bench.dart"
+  mkdir -p "$wt/packages/datum_test/lib/src" && cp "$ROOT/packages/datum_test/lib/src/bench.dart" "$wt/packages/datum_test/lib/src/bench.dart"
   # Same dependency versions as the working tree (the lock file is not in
   # git): otherwise a ref is measured with whatever resolves today.
   cp "$ROOT/pubspec.lock" "$wt/pubspec.lock" 2>/dev/null || true

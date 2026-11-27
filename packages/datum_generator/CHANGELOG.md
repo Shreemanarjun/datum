@@ -1,4 +1,4 @@
-## Unreleased
+## 2.0.0
 
 - `@DatumField(deviceOnly: true)`: kept in the local map only; the field must be nullable.
 - `@DatumField(diff: false)` makes a field set-once; `diff: true` makes a bookkeeping field count as a change.

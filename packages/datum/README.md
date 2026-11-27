@@ -4,7 +4,7 @@
 
 # 🧠 **Datum** — Offline-First Data Synchronization for Dart & Flutter
 
-<a href="https://pub.dev/packages/datum"><img src="https://img.shields.io/pub/v/datum.svg" alt="Pub"></a> <a href="https://github.com/shreemanarjun/datum/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License"></a> <img src="https://img.shields.io/badge/coverage-100%25-brightgreen" alt="Code Coverage"> <img src="https://img.shields.io/badge/tests-2200%2B-brightgreen" alt="Tests"> <img src="https://img.shields.io/badge/version-1.1.0-blue" alt="Version">
+<a href="https://pub.dev/packages/datum"><img src="https://img.shields.io/pub/v/datum.svg" alt="Pub"></a> <a href="https://github.com/shreemanarjun/datum/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License"></a> <img src="https://img.shields.io/badge/coverage-100%25-brightgreen" alt="Code Coverage"> <img src="https://img.shields.io/badge/tests-2200%2B-brightgreen" alt="Tests"> <img src="https://img.shields.io/badge/version-2.0.0-blue" alt="Version">
 
 > **Your backend, your database — one type-safe sync engine.**
 >
@@ -53,7 +53,7 @@ in-memory locally; Supabase, Firebase, or any REST API remotely. MIT licensed.
 
 ```yaml
 dependencies:
-  datum: ^1.1.0
+  datum: ^2.0.0
 ```
 
 ### 2. Define an entity
@@ -476,17 +476,18 @@ Full guide: [Testing Your Sync Stack](https://datum.shreeman.dev/guides/testing)
 
 ## ⚡ Performance
 
-Measured, not promised — by the micro-benchmark suite (`benchmark/` on the
-Dart VM) and an end-to-end integration suite that runs both SQLite and Hive
-against a real HTTP sync server on an iOS simulator (debug build):
+**2.0.0 against 1.1.0** (AOT, median of 10 runs, [details](benchmark/README.md)):
 
-| What | Result |
-|---|---|
-| Idle sync cycle | **~1–2 ms**, O(1) requests — flat at any dataset size |
-| Cursor delta pull (10 changed of 500) | only the change feed is transferred, never the full table |
-| SQL migration, 3 steps × 1,000 rows | **~5 µs/row** (set-based DDL) vs ~24 µs/row map path |
-| Collaborative-text keystroke | ~26 µs (VM micro-benchmark) |
-| Incremental dataset-hash update | ~17 µs — full rescans eliminated |
+| What | 1.1.0 | 2.0.0 | Gain |
+|---|---:|---:|---:|
+| `push` ×500 | 31.3 ms | 4.3 ms | 86% faster |
+| `watchAll` during a 500-write burst | 354 ms | 2.5 ms | 99% faster |
+| Sync after 1 write, 5,000-row store | 36.0 ms | 0.04 ms | ~100% faster |
+| Pull 2,000 remote rows | 68.3 ms | 35.4 ms | 48% faster |
+| SQLite `createAll` 3,000 | 1,011 ms | 27 ms | 97% faster |
+
+No sync holds the UI isolate for a frame (16 ms), even the first sync of a
+20,000-row store.
 
 Tuning knobs, delta sync, cursors, and hash caching:
 [Incremental Sync](https://datum.shreeman.dev/guides/performance/incremental_sync) ·

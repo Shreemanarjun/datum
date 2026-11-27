@@ -503,20 +503,20 @@ class SqliteLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T>
   Future<List<DatumSyncOperation<T>>> getPendingOperations(
     String userId,
   ) async {
-    return database
-        .select(
-          'SELECT payload FROM ${_q(_pendingOpsTable)} WHERE user_id = ? ORDER BY rowid',
-          [userId],
-        )
-        .map(
-          (r) => DatumSyncOperation<T>.fromMap(
-            Map<String, dynamic>.from(
-              jsonDecode(r['payload'] as String) as Map,
-            ),
-            fromMap,
-          ),
-        )
-        .toList();
+    // A page at a time, decoded with pauses: a long queue never holds a frame.
+    const page = 500;
+    final budget = EventLoopBudget();
+    final ops = <DatumSyncOperation<T>>[];
+    for (var after = 0;;) {
+      final rows = database.select(
+        'SELECT rowid, payload FROM ${_q(_pendingOpsTable)} WHERE user_id = ? AND rowid > ? ORDER BY rowid LIMIT $page',
+        [userId, after],
+      );
+      ops.addAll(await budget.mapAll(rows, (r) => DatumSyncOperation<T>.fromMap(Map<String, dynamic>.from(jsonDecode(r['payload'] as String) as Map), fromMap)));
+      if (rows.length < page) return ops;
+      after = rows.last['rowid'] as int;
+      await budget.pause();
+    }
   }
 
   @override

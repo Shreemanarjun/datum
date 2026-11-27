@@ -53,7 +53,8 @@ class _SupabaseAdapterState<T extends DatumEntityInterface> {
 }
 
 class SupabaseRemoteAdapter<T extends DatumEntityInterface>
-    extends RemoteAdapter<T> with DeltaSyncCapable<T>, GuardedWriteCapable<T> {
+    extends RemoteAdapter<T>
+    with DeltaSyncCapable<T>, GuardedWriteCapable<T>, GuardedBatchWriteCapable<T> {
   final String tableName;
   final T Function(Map<String, dynamic>) fromMap;
   final SupabaseClient? _clientOverride;
@@ -168,21 +169,17 @@ class SupabaseRemoteAdapter<T extends DatumEntityInterface>
   @override
   Future<List<T>> readSince(DateTime since,
           {String? userId, DatumSyncScope? scope}) =>
-      _guarded(() async {
-        PostgrestFilterBuilder query = _client
-            .from(tableName)
-            .select()
-            .gt('updated_at', since.toUtc().toIso8601String());
-        if (userId != null) query = query.eq('user_id', userId);
-        for (final condition in scope?.query.filters ?? const []) {
-          query = _applyFilter(query, condition);
-        }
-        final List rows = await query;
-        return [
-          for (final row in rows)
-            fromMap(_toCamelCase(row as Map<String, dynamic>))
-        ];
-      });
+      _guarded(() => _pagedRows(() {
+            PostgrestFilterBuilder query = _client
+                .from(tableName)
+                .select()
+                .gt('updated_at', since.toUtc().toIso8601String());
+            if (userId != null) query = query.eq('user_id', userId);
+            for (final condition in scope?.query.filters ?? const []) {
+              query = _applyFilter(query, condition);
+            }
+            return query;
+          }));
 
   @override
   Future<bool> delete(String id, {String? userId}) => _guarded(() async {
@@ -226,48 +223,32 @@ class SupabaseRemoteAdapter<T extends DatumEntityInterface>
   Future<List<T>> readAll({String? userId, DatumSyncScope? scope}) =>
       _guarded(() => _readAll(userId, scope));
 
-  Future<List<T>> _readAll(String? userId, DatumSyncScope? scope) async {
-    talker.info(
-        "🔍 [Adapter] readAll called for table: $tableName, userId: $userId");
-    talker.debug("🔍 [Adapter] scope: $scope");
-
-    try {
-      PostgrestFilterBuilder queryBuilder = _client.from(tableName).select();
-      talker.debug("🔍 [Adapter] Created query builder for table: $tableName");
-      // Row-level security may let a session see more than its own rows
-      // (shared data, a stale session): a sync for one user pulls only theirs.
-      if (userId != null) queryBuilder = queryBuilder.eq('user_id', userId);
-
-      // Apply filters from the sync scope, if provided.
-      if (scope != null) {
-        talker.debug(
-            "🔍 [Adapter] Applying ${scope.query.filters.length} filters");
-        for (final condition in scope.query.filters) {
-          queryBuilder = _applyFilter(queryBuilder, condition);
-          talker.debug("🔍 [Adapter] Applied filter: $condition");
+  Future<List<T>> _readAll(String? userId, DatumSyncScope? scope) =>
+      _pagedRows(() {
+        PostgrestFilterBuilder query = _client.from(tableName).select();
+        // Row-level security may let a session see more than its own rows
+        // (shared data, a stale session): a sync for one user pulls only theirs.
+        if (userId != null) query = query.eq('user_id', userId);
+        for (final condition in scope?.query.filters ?? const []) {
+          query = _applyFilter(query, condition);
         }
-      }
+        return query;
+      });
 
-      talker.debug("🔍 [Adapter] Executing query for table: $tableName");
-      final response = await queryBuilder;
-      talker.info(
-          "✅ [Adapter] Query successful for table: $tableName, response type: ${response.runtimeType}");
-
-      if (response is List<Map<String, dynamic>>) {
-        final items =
-            response.map<T>((json) => fromMap(_toCamelCase(json))).toList();
-        talker.info(
-            "✅ [Adapter] Successfully parsed ${items.length} items from table: $tableName");
-        return items;
-      } else {
-        talker.warning(
-            "⚠️ [Adapter] Unexpected response type for table: $tableName - expected List<Map<String, dynamic>>, got ${response.runtimeType}");
-        return [];
-      }
-    } catch (e, stackTrace) {
-      talker.error(
-          "❌ [Adapter] readAll failed for table: $tableName - $e", stackTrace);
-      rethrow;
+  /// Every matching row, a page at a time: PostgREST returns at most
+  /// `max_rows` (1,000) per request. Keyed by id, so a delete cannot shift a page.
+  Future<List<T>> _pagedRows(PostgrestFilterBuilder Function() select) async {
+    const page = 1000;
+    final budget = EventLoopBudget();
+    final rows = <T>[];
+    String? last;
+    while (true) {
+      var query = select();
+      if (last != null) query = query.gt('id', last);
+      final List batch = await query.order('id', ascending: true).limit(page);
+      rows.addAll(await budget.mapAll(batch, (row) => fromMap(_toCamelCase(row as Map<String, dynamic>))));
+      if (batch.length < page) return rows;
+      last = (batch.last as Map)['id'] as String;
     }
   }
 
@@ -408,6 +389,26 @@ class SupabaseRemoteAdapter<T extends DatumEntityInterface>
             .lte('version', baseVersion)
             .select('id');
         if (written.isEmpty) await _refused(id, baseVersion);
+      });
+
+  /// One call for a batch of edits: `datum_patch_if_unchanged` (see
+  /// supabase/migrations) checks and writes each row in one statement.
+  @override
+  Future<({Set<String> refused, Set<String> missing})> patchAllIfUnchanged(
+          List<GuardedPatch> patches) =>
+      _guarded(() async {
+        final result = await _client.rpc<Map<String, dynamic>>(
+          'datum_patch_if_unchanged',
+          params: {
+            'target': 'public.$tableName',
+            'patches': [
+              for (final p in patches)
+                {'id': p.id, 'base': p.baseVersion, 'delta': _toSnakeCase(p.delta)}
+            ],
+          },
+        );
+        Set<String> ids(String key) => {...(result[key] as List).cast<String>()};
+        return (refused: ids('refused'), missing: ids('missing'));
       });
 
   @override

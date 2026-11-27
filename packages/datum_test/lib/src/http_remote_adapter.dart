@@ -219,9 +219,7 @@ class HttpRemoteAdapter<T extends DatumEntityInterface> extends RemoteAdapter<T>
       query: query,
     );
     if (status != 200) _fail(status, text);
-    final items = (_decode(text) as List)
-        .map((raw) => fromMap(Map<String, dynamic>.from(raw as Map)))
-        .toList();
+    final items = await EventLoopBudget().mapAll(_decode(text) as List, (raw) => fromMap(Map<String, dynamic>.from(raw as Map)));
     if (scope != null) {
       return DatumQueryMatcher.apply(items, scope.query);
     }
@@ -355,9 +353,7 @@ class CursorHttpRemoteAdapter<T extends DatumEntityInterface>
     );
     if (status != 200) _fail(status, text);
     final body = Map<String, dynamic>.from(_decode(text) as Map);
-    var items = (body['items'] as List)
-        .map((raw) => fromMap(Map<String, dynamic>.from(raw as Map)))
-        .toList();
+    var items = await EventLoopBudget().mapAll(body['items'] as List, (raw) => fromMap(Map<String, dynamic>.from(raw as Map)));
     if (scope != null) {
       items = DatumQueryMatcher.apply(items, scope.query);
     }

@@ -103,6 +103,7 @@ const _expectedExports = <String>{
   'source/utils/connectivity_checker.dart',
   'source/utils/datum_logger.dart',
   'source/utils/duration_formatter.dart',
+  'source/utils/event_loop_budget.dart',
   'source/core/utils/hash_generator.dart',
   // State management: the engine's state is exposed as signals.
   'package:signals_core/signals_core.dart',

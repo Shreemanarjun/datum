@@ -1,4 +1,4 @@
-# Unreleased
+## 2.0.0
 
 Design notes for the sync rules: `doc/SYNC_ENGINE_AUDIT.md`.
 
@@ -39,6 +39,8 @@ Design notes for the sync rules: `doc/SYNC_ENGINE_AUDIT.md`.
 - `DatumConfig.signalsDevTools` (default off): the engine removes the `signals_core` observer, which logs every write in debug builds.
 - Device-only fields: `DatumEntityInterface.deviceOnlyFields` (generator: `@DatumField(deviceOnly: true)`), kept locally, never uploaded or compared.
 - `GuardedWriteCapable`: the remote refuses a stale upload; the engine resolves it in the same sync.
+- `GuardedBatchWriteCapable.patchAllIfUnchanged`: guarded edits upload in batches instead of one request each; two edits of one row never share a batch.
+- `EventLoopBudget` is public; `mapAll` converts a big batch of rows without holding a frame.
 - `DatumWriteContext.idempotencyKey` / `operationIds` inside every remote write.
 - `DatumSyncOperation.baseVersion`.
 - Each `DatumSyncScope` keeps its own pull position.
@@ -56,6 +58,9 @@ Design notes for the sync rules: `doc/SYNC_ENGINE_AUDIT.md`.
 
 ## Fixed
 
+- Rows a pull wrote locally came back through the store's change stream as outside edits and were screened again, one by one; the manager now knows them as its own writes.
+- Example Supabase adapter: a pull of more than 1,000 rows returned only 1,000 (PostgREST `max_rows`); reads now page by id. Edits upload through one `datum_patch_if_unchanged` call per batch (new migration): 1,500 edits take 0.4 s, were 8.9 s.
+- An expired session (401) inside a batched upload was swallowed by the per-operation fallback; it now pauses sync like a single upload.
 - A failed operation is parked, never dropped; a retried parked operation sends the full entity.
 - Live changes: an older state arriving with a newer one rolled the row back; a repeat in one batch was counted twice; a late copy of a resolved row queued a stale upload.
 - A debounced after-write sync ran a second, empty cycle when the first sync outlasted the delay.
@@ -74,9 +79,13 @@ Design notes for the sync rules: `doc/SYNC_ENGINE_AUDIT.md`.
 
 ## Performance
 
+- Against 1.1.0 (AOT medians): `push` ×500 86% faster, `watchAll` under a write burst 99%, a sync after one write ~100%, a 2,000-row pull 48%; see `benchmark/README.md`.
 - A pull reads the pending queue once, not once per batch of rows; the in-memory store queues and dequeues in constant time.
-- Watch streams coalesce bursts; no isolate per write; one pending-queue load per sync; bulk writes for pulled batches; rehash on a background isolate; one cycle per manager in `Datum.synchronize`.
+- Watch streams coalesce bursts; no isolate per write; one pending-queue load per sync; bulk writes for pulled batches; one cycle per manager in `Datum.synchronize`.
 - The content hash is kept up to date by each write instead of re-read and rehashed on every sync: a sync after one write to a 5,000-row store takes 0.04 ms, was 36 ms (AOT).
+- A full rehash reads paged stores a page at a time and yields between slices: the first sync of a 20,000-row store holds the event loop under 16 ms on every store, was 79–117 ms. Debug apps skip the hash re-check; only tests run it.
+- `InMemoryLocalAdapter.readAllPaginated` copies only its page.
+- A 10,000-op upload or 10,000-row pull holds the UI isolate for 22–38 ms on an iOS simulator and Android emulator (debug), was 1.0–1.3 s: queue grouping yields, and the full rehash reads 200-row pages.
 - The pull, upload and live-change loops let the event loop run after 4 ms of work; a burst of single change events no longer sweeps the echo cache once per event (a 2,000-row pull takes 35 ms, was 45).
 - Numbers: `benchmark/README.md`.
 

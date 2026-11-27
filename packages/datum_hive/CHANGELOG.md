@@ -1,10 +1,12 @@
-## Unreleased
+## 2.0.0
 
+- `getPendingOperations` filters, sorts and decodes a long queue without holding a frame.
 - **Pure Dart:** depends on `hive_ce`; Flutter apps add `hive_ce_flutter` themselves for `Hive.initFlutter()`.
 - The pending queue is one entry per operation (`<box>_pending_queue`); old `<box>_pending_ops` data migrates on open.
 - Persists the migration history in the metadata box.
 - `PendingQueueMigrationCapable` on both adapters: a migration rewrites the queued operations too.
 - `watchAll` / `watchById` coalesce bursts and ignore other users' writes; `IsolatedHiveLocalAdapter.readByIds` reads concurrently.
+- `readAll` yields to the event loop while it parses, so reading a big box does not drop frames.
 - Fix: entities whose map key is not `userId` (generated `user_id`) were invisible.
 
 ## 1.1.0

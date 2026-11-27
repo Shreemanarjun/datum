@@ -1,6 +1,6 @@
 name: datum_sqlite
 description: A SQLite-backed persistence layer for the Datum ecosystem — native SQL query pushdown, real transactions, and ALTER TABLE schema migrations via SqlMigrationExecutor.
-version: 1.1.0
+version: 2.0.0
 resolution: workspace
 homepage: https://www.shreeman.dev
 repository: https://github.com/Shreemanarjun/datum
@@ -20,7 +20,7 @@ environment:
   sdk: ^3.10.4
 
 dependencies:
-  datum: ^1.1.0
+  datum: ^2.0.0
   sqlite3: ^2.4.0
 
 dev_dependencies:

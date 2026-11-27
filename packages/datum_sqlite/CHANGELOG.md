@@ -1,5 +1,6 @@
-## Unreleased
+## 2.0.0
 
+- `getPendingOperations` reads the queue 500 rows at a time and yields while decoding: a 10,000-op queue no longer holds a frame.
 - Persists the migration history in a `<table>__migrations` table.
 - `PendingQueueMigrationCapable`: a migration rewrites the queued operations too, in its transaction.
 - `createAll` / `updateAll` write in one transaction; indexes on `userId` and the pending queue; watch streams coalesce bursts.

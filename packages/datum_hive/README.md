@@ -26,7 +26,7 @@ Add `datum_hive` to your `pubspec.yaml` file:
 
 ```yaml
 dependencies:
-  datum_hive: ^1.1.0
+  datum_hive: ^2.0.0
 ```
 
 Then, run `dart pub get` (or `flutter pub get`).

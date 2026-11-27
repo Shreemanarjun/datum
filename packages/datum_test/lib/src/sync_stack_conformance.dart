@@ -663,19 +663,27 @@ void _parkingTests(_Stack s) {
     await _edit(d, 'q', name: 'q-v2');
     s.failEntityWrites!('p', status: 403);
 
-    expect(await _syncCatching(d.$1), isNotNull, reason: 'parking surfaces');
+    Object? surfaced;
+    try {
+      final result = await d.$1.synchronize(_u1);
+      if (result.failedCount > 0) surfaced = result;
+    } on Object catch (e) {
+      surfaced = e;
+    }
+    expect(surfaced, isNotNull, reason: 'parking surfaces: thrown, or counted as failed');
 
     var parked = await d.$1.getParkedOperations(_u1);
     expect(parked.map((op) => op.entityId), ['p']);
     expect(parked.single.parkedError, contains('403'));
     expect(
       (await d.$1.getPendingOperations(_u1)).map((op) => op.entityId),
-      containsAll(['p', 'q']),
+      contains('p'),
       reason: 'parked op stays queued',
     );
 
     // A later edit of the parked entity must wait behind it.
     await _edit(d, 'p', name: 'p-v3');
+    await _edit(d, 'q', name: 'q-v3');
     s.failEntityWrites!('q', status: 403);
     await _syncCatching(d.$1);
     expect((await s.remoteRow('p'))?.name, 'p-v1', reason: 'p skipped');

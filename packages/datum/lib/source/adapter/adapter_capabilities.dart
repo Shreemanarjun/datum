@@ -107,6 +107,19 @@ mixin GuardedWriteCapable<T extends DatumEntityInterface> {
   Future<void> deleteIfUnchanged(String id, {required int baseVersion, String? userId});
 }
 
+/// One guarded edit: [delta] for row [id], applied only while its version is
+/// [baseVersion] or lower.
+typedef GuardedPatch = ({String id, Map<String, dynamic> delta, int baseVersion, String? userId});
+
+/// The remote applies many guarded edits in one call, so a queue of edits
+/// is not one round trip each.
+mixin GuardedBatchWriteCapable<T extends DatumEntityInterface> on GuardedWriteCapable<T> {
+  /// [GuardedWriteCapable.patchIfUnchanged] for each of [patches]. Returns
+  /// the ids past their base ([refused]) and the ids with no row ([missing]);
+  /// every other edit is applied. Must be atomic: on a throw, nothing is.
+  Future<({Set<String> refused, Set<String> missing})> patchAllIfUnchanged(List<GuardedPatch> patches);
+}
+
 /// The result of one [CursorSyncCapable.readChanges] page: the changed
 /// entities plus the opaque cursor to pass on the next call.
 typedef CursorPage<T> = ({List<T> items, String nextCursor});
