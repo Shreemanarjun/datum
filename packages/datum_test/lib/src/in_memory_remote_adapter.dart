@@ -88,7 +88,7 @@ class InMemoryRemoteAdapter<T extends DatumEntityInterface>
     final maps = userId != null
         ? (backend.rows[userId]?.values ?? const <Map<String, dynamic>>[])
         : backend.rows.values.expand((m) => m.values);
-    final items = maps.map(_decode).toList();
+    final items = await EventLoopBudget().mapAll(maps, _decode);
     return scope == null ? items : DatumQueryMatcher.apply(items, scope.query);
   }
 

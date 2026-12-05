@@ -73,7 +73,7 @@ class IsolatedHiveLocalAdapter<T extends DatumEntityInterface> extends LocalAdap
     for (final key in await entityBox.keys) {
       final value = await entityBox.get(key);
       if (value == null) continue;
-      final entity = fromMap(_normalizeMap(value));
+      final entity = fromMap(normalizeHiveMap(value));
       final (userId, id) = (entity.userId, entity.id);
       final expected = hiveBoxKey(userId, id);
       if (key != expected) {
@@ -99,7 +99,7 @@ class IsolatedHiveLocalAdapter<T extends DatumEntityInterface> extends LocalAdap
   Stream<DatumChangeDetail<T>>? changeStream() {
     return entityBox.watch().map((event) {
       final entityMap = event.value;
-      final entity = entityMap != null ? fromMap(_normalizeMap(entityMap)) : null;
+      final entity = entityMap != null ? fromMap(normalizeHiveMap(entityMap)) : null;
       // The composite key carries (userId, id) even for delete events,
       // where the value is already gone.
       final decoded = decodeHiveBoxKey(event.key as String);
@@ -122,11 +122,11 @@ class IsolatedHiveLocalAdapter<T extends DatumEntityInterface> extends LocalAdap
   Future<T?> read(String id, {String? userId}) async {
     if (userId != null) {
       final entityMap = await entityBox.get(hiveBoxKey(userId, id));
-      return entityMap == null ? null : fromMap(_normalizeMap(entityMap));
+      return entityMap == null ? null : fromMap(normalizeHiveMap(entityMap));
     }
     // Unscoped read: any user's row with this entity id.
     for (final map in await entityBox.values) {
-      if (map['id'] == id) return fromMap(_normalizeMap(map));
+      if (map['id'] == id) return fromMap(normalizeHiveMap(map));
     }
     return null;
   }
@@ -135,7 +135,7 @@ class IsolatedHiveLocalAdapter<T extends DatumEntityInterface> extends LocalAdap
   Future<List<T>> readAll({String? userId}) async {
     // ponytail: parses every row to read its owner (map key names vary, e.g.
     // generated entities store `user_id`); index by box-key prefix if huge.
-    final all = await EventLoopBudget().mapAll(await entityBox.values, (map) => fromMap(_normalizeMap(map)));
+    final all = await EventLoopBudget().mapAll(await entityBox.values, (map) => fromMap(normalizeHiveMap(map)));
     return [for (final e in all) if (userId == null || e.userId == userId) e];
   }
 
@@ -160,7 +160,7 @@ class IsolatedHiveLocalAdapter<T extends DatumEntityInterface> extends LocalAdap
     if (existing == null) {
       throw EntityNotFoundException(message: 'Entity with id $id not found for patch.');
     }
-    final json = _normalizeMap(existing)..addAll(delta);
+    final json = normalizeHiveMap(existing)..addAll(delta);
     final patchedItem = fromMap(json);
     await update(patchedItem);
     return patchedItem;
@@ -238,6 +238,9 @@ class IsolatedHiveLocalAdapter<T extends DatumEntityInterface> extends LocalAdap
   }
 
   @override
+  Future<int> getPendingOperationCount(String userId) async => (await pendingOpsBox.values).where((row) => row[_ownerKey] == userId).length;
+
+  @override
   Future<List<DatumSyncOperation<T>>> getPendingOperations(String userId) async {
     // Filtered with pauses and sorted on plain ints: a long queue never holds a frame.
     final budget = EventLoopBudget();
@@ -247,16 +250,19 @@ class IsolatedHiveLocalAdapter<T extends DatumEntityInterface> extends LocalAdap
       if (budget.due) await budget.pause();
     }
     owned.sort((a, b) => a.$1.compareTo(b.$1));
-    return budget.mapAll(owned, (entry) => DatumSyncOperation.fromMap(_normalizeMap(entry.$2), fromMap));
+    return budget.mapAll(owned, (entry) => DatumSyncOperation.fromMap(normalizeHiveMap(entry.$2), fromMap));
   }
 
   @override
   Future<void> removePendingOperation(String operationId) => pendingOpsBox.delete(operationId);
 
   @override
+  Future<void> removePendingOperations(List<String> operationIds) => pendingOpsBox.deleteAll(operationIds);
+
+  @override
   Future<List<Map<String, dynamic>>> getRawPendingOperations() async {
     final rows = (await pendingOpsBox.values).toList()..sort((a, b) => (a[_seqKey] as int).compareTo(b[_seqKey] as int));
-    return [for (final row in rows) _normalizeMap(row)..remove(_ownerKey)..remove(_seqKey)];
+    return [for (final row in rows) normalizeHiveMap(row)..remove(_ownerKey)..remove(_seqKey)];
   }
 
   @override
@@ -275,7 +281,7 @@ class IsolatedHiveLocalAdapter<T extends DatumEntityInterface> extends LocalAdap
   @override
   Future<List<Map<String, dynamic>>> getAllRawData({String? userId}) async {
     final maps = (await entityBox.values).where((map) => userId == null || _ownerOf(map) == userId);
-    return maps.map(_normalizeMap).toList();
+    return maps.map(normalizeHiveMap).toList();
   }
 
   @override
@@ -322,7 +328,7 @@ class IsolatedHiveLocalAdapter<T extends DatumEntityInterface> extends LocalAdap
   Future<List<MigrationRecord>> getMigrationHistory() async {
     final stored = await metadataBox.get(migrationHistoryKey);
     final rows = stored?['records'] as List? ?? const [];
-    return [for (final row in rows) MigrationRecord.fromMap(_normalizeMap(row as Map))];
+    return [for (final row in rows) MigrationRecord.fromMap(normalizeHiveMap(row as Map))];
   }
 
   @override
@@ -351,7 +357,7 @@ class IsolatedHiveLocalAdapter<T extends DatumEntityInterface> extends LocalAdap
   Future<DatumSyncMetadata?> getSyncMetadata(String userId) async {
     final map = await metadataBox.get(userId);
     if (map == null) return null;
-    return DatumSyncMetadata.fromMap(_normalizeMap(map));
+    return DatumSyncMetadata.fromMap(normalizeHiveMap(map));
   }
 
   @override
@@ -363,7 +369,7 @@ class IsolatedHiveLocalAdapter<T extends DatumEntityInterface> extends LocalAdap
   Future<DatumSyncResult<T>?> getLastSyncResult(String userId) async {
     final map = await metadataBox.get('last_sync_result_$userId');
     if (map == null) return null;
-    return DatumSyncResult.fromMap(_normalizeMap(map));
+    return DatumSyncResult.fromMap(normalizeHiveMap(map));
   }
 
   @override
@@ -394,25 +400,9 @@ class IsolatedHiveLocalAdapter<T extends DatumEntityInterface> extends LocalAdap
     return entityBox.isOpen && pendingOpsBox.isOpen && metadataBox.isOpen ? AdapterHealthStatus.healthy : AdapterHealthStatus.unhealthy;
   }
 
-  // Helper to convert Map<dynamic, dynamic> from Hive to Map<String, dynamic>
   /// The owning user of a stored row, read through [fromMap] so it works
   /// whatever key the entity uses (`userId`, `user_id`, …).
-  String? _ownerOf(Map<dynamic, dynamic>? map) => map == null ? null : fromMap(_normalizeMap(map)).userId;
-
-  Map<String, dynamic> _normalizeMap(Map<dynamic, dynamic> maybeMap) {
-    return Map.fromEntries(
-      maybeMap.entries.map((entry) {
-        final key = entry.key.toString();
-        final value = entry.value;
-        if (value is Map) {
-          return MapEntry(key, _normalizeMap(value));
-        } else if (value is List) {
-          return MapEntry(key, value.map((item) => item is Map ? _normalizeMap(item) : item).toList());
-        }
-        return MapEntry(key, value);
-      }),
-    );
-  }
+  String? _ownerOf(Map<dynamic, dynamic>? map) => map == null ? null : fromMap(normalizeHiveMap(map)).userId;
 
   // --- Unimplemented Reactive/Paginated Methods ---
   // These can be implemented by extending this class if needed.

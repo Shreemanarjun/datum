@@ -34,7 +34,16 @@ class QueueManager<T extends DatumEntityInterface> {
   /// This is typically called after an operation has been successfully synced.
   Future<void> dequeue(String operationId) async {
     _revision++;
+    _removed++;
     await localAdapter.removePendingOperation(operationId);
+  }
+
+  /// Removes the operations [operationIds] from the queue in one write.
+  Future<void> dequeueAll(List<String> operationIds) async {
+    if (operationIds.isEmpty) return;
+    _revision++;
+    _removed += operationIds.length;
+    await localAdapter.removePendingOperations(operationIds);
   }
 
   /// Updates an existing synchronization [operation] in the queue.
@@ -47,6 +56,15 @@ class QueueManager<T extends DatumEntityInterface> {
     await localAdapter.addPendingOperation(operation.userId, operation);
   }
 
+  /// Operations removed so far: tells a reader of the queue by pages how
+  /// many of the ones it read are still queued.
+  int get removed => _removed;
+  int _removed = 0;
+
+  /// The queued operations of [userId] after the first [offset]; see
+  /// [LocalAdapter.getPendingOperationsPage].
+  Future<List<DatumSyncOperation<T>>> getPendingPage(String userId, {required int limit, int offset = 0}) => localAdapter.getPendingOperationsPage(userId, limit: limit, offset: offset);
+
   /// Retrieves a list of all pending synchronization operations for a given [userId].
   Future<List<DatumSyncOperation<T>>> getPending(String userId) async {
     return localAdapter.getPendingOperations(userId);
@@ -54,8 +72,7 @@ class QueueManager<T extends DatumEntityInterface> {
 
   /// Returns the number of pending synchronization operations for a given [userId].
   Future<int> getPendingCount(String userId) async {
-    final pending = await getPending(userId);
-    return pending.length;
+    return localAdapter.getPendingOperationCount(userId);
   }
 
   /// Clears all data for a specific [userId], including pending operations.

@@ -13,19 +13,13 @@ const _u1 = 'u1';
 const _rowCount = 50000;
 const _mb = 1024 * 1024;
 
-/// The data set of the scale benchmarks: 50,000 rows of user `u1`.
-List<ConformanceEntity> _rows() => [for (var i = 0; i < _rowCount; i++) ConformanceEntity.make('e$i', userId: _u1, name: 'n$i', value: i)];
+/// The data set of the scale benchmarks: [count] rows of user `u1`.
+List<ConformanceEntity> _rows([int count = _rowCount]) => [for (var i = 0; i < count; i++) ConformanceEntity.make('e$i', userId: _u1, name: 'n$i', value: i)];
 
-/// Loads [_rows] into the empty [local] and returns a manager over it and an
-/// in-memory remote holding the same rows, with every [changedEvery]th row
-/// edited there (null: none).
-Future<DatumManager<ConformanceEntity>> _manager(LocalAdapter<ConformanceEntity> local, {int? changedEvery}) async {
-  final rows = _rows();
-  await local.createAll(rows);
+/// A manager over [local] and an in-memory remote holding [remoteRows].
+Future<(DatumManager<ConformanceEntity>, InMemoryRemoteBackend)> _stack(LocalAdapter<ConformanceEntity> local, Iterable<ConformanceEntity> remoteRows) async {
   final backend = InMemoryRemoteBackend();
-  backend.rows[_u1] = {
-    for (final (i, row) in rows.indexed) row.id: (changedEvery != null && i % changedEvery == 0 ? row.copyWith(name: 'changed') : row).toDatumMap(target: MapTarget.remote),
-  };
+  backend.rows[_u1] = {for (final row in remoteRows) row.id: row.toDatumMap(target: MapTarget.remote)};
   final manager = DatumManager<ConformanceEntity>(
     localAdapter: local,
     remoteAdapter: InMemoryRemoteAdapter<ConformanceEntity>(backend: backend, fromMap: ConformanceEntity.fromMap),
@@ -33,7 +27,16 @@ Future<DatumManager<ConformanceEntity>> _manager(LocalAdapter<ConformanceEntity>
     datumConfig: const DatumConfig<ConformanceEntity>(enableLogging: false),
   );
   await manager.initialize();
-  return manager;
+  return (manager, backend);
+}
+
+/// Loads [count] rows into the empty [local] and returns a manager over it
+/// and an in-memory remote holding the same rows, with every
+/// [changedEvery]th row edited there (null: none).
+Future<DatumManager<ConformanceEntity>> _manager(LocalAdapter<ConformanceEntity> local, {int? changedEvery, int count = _rowCount}) async {
+  final rows = _rows(count);
+  await local.createAll(rows);
+  return (await _stack(local, [for (final (i, row) in rows.indexed) changedEvery != null && i % changedEvery == 0 ? row.copyWith(name: 'changed') : row])).$1;
 }
 
 /// Throws unless [result] is of a sync that pulled exactly the rows the
@@ -48,19 +51,54 @@ Future<void> _checkSync(DatumManager<ConformanceEntity> manager, DatumSyncResult
 /// Times its argument and records the resident memory when it ends.
 typedef _Timed = Future<Duration> Function(Future<void> Function() body);
 
-Future<Duration> _timedSync(LocalAdapter<ConformanceEntity> a, _Timed timed, {int? changedEvery}) async {
-  final m = await _manager(a, changedEvery: changedEvery);
+Future<Duration> _timedSync(LocalAdapter<ConformanceEntity> a, _Timed timed, int count, {int? changedEvery}) async {
+  final m = await _manager(a, changedEvery: changedEvery, count: count);
   late final DatumSyncResult<ConformanceEntity> result;
   final elapsed = await timed(() async => result = await m.synchronize(_u1));
-  await _checkSync(m, result, changed: changedEvery == null ? 0 : _rowCount ~/ changedEvery);
+  await _checkSync(m, result, changed: changedEvery == null ? 0 : (count / changedEvery).ceil());
   await m.dispose();
   return elapsed;
 }
 
-/// Runs the 50,000-row benchmark of one local adapter: bulk load, `readAll`,
-/// first `watchAll` emission (and `watchCount`, with [watchCount]) and a full
-/// sync against an in-memory remote. Prints the [runBenchSuite] timing table
-/// and a resident-memory table.
+/// A first install: the store is empty and the remote holds [count] rows.
+Future<Duration> _timedFirstPull(LocalAdapter<ConformanceEntity> a, _Timed timed, int count) async {
+  final (m, _) = await _stack(a, _rows(count));
+  late final DatumSyncResult<ConformanceEntity> result;
+  final elapsed = await timed(() async => result = await m.synchronize(_u1));
+  final stored = (await a.readAll(userId: _u1)).length;
+  if (result.failedCount != 0 || stored != count) throw StateError('the first pull stored $stored of $count rows; ${result.failedCount} failed');
+  await m.dispose();
+  return elapsed;
+}
+
+/// A long time offline: [count] rows written here, then uploaded in one sync.
+Future<Duration> _timedOfflineUpload(LocalAdapter<ConformanceEntity> a, _Timed timed, int count, {required bool timeWrites}) async {
+  final (m, backend) = await _stack(a, const []);
+  final rows = _rows(count);
+  Future<void> write() => m.saveMany(items: rows, userId: _u1);
+  late final DatumSyncResult<ConformanceEntity> result;
+  Future<void> upload() async => result = await m.synchronize(_u1);
+  final Duration elapsed;
+  if (timeWrites) {
+    elapsed = await timed(write);
+    await upload();
+  } else {
+    await write();
+    elapsed = await timed(upload);
+  }
+  final uploaded = backend.rows[_u1]?.length ?? 0, queued = await m.getPendingCount(_u1);
+  if (result.failedCount != 0 || uploaded != count || queued != 0) throw StateError('the upload sent $uploaded of $count rows, $queued still queued; ${result.failedCount} failed');
+  await m.dispose();
+  return elapsed;
+}
+
+/// Runs the scale benchmark of one local adapter at `--rows` rows (default
+/// 50,000): bulk load, `readAll`, first `watchAll` emission (and
+/// `watchCount`, with [watchCount]), syncs against an in-memory remote, a
+/// first pull into an empty store and an upload of rows written offline.
+/// Prints the [runBenchSuite] timing table, then for each case the resident
+/// memory before the timed part, the process's peak, and the longest
+/// event-loop stall. `--only <text>` runs the cases whose name contains it.
 ///
 /// [withAdapter] runs its argument on a fresh, initialized, empty adapter.
 Future<void> runScaleBenchSuite(
@@ -69,38 +107,53 @@ Future<void> runScaleBenchSuite(
   Future<Duration> Function(Future<Duration> Function(LocalAdapter<ConformanceEntity> adapter) body) withAdapter, {
   bool watchCount = false,
 }) async {
+  final n = parseIntArg(args, 'rows') ?? _rowCount;
   Future<Duration> loaded(LocalAdapter<ConformanceEntity> a, _Timed timed, Future<void> Function() read) async {
-    await a.createAll(_rows());
+    await a.createAll(_rows(n));
     return timed(read);
   }
 
   final cases = <String, Future<Duration> Function(LocalAdapter<ConformanceEntity> a, _Timed timed)>{
-    'createAll 50000': (a, timed) {
-      final rows = _rows();
+    'createAll $n': (a, timed) {
+      final rows = _rows(n);
       return timed(() => a.createAll(rows));
     },
-    'readAll(u1), 50000 rows': (a, timed) => loaded(a, timed, () => a.readAll(userId: _u1)),
-    'watchAll(u1) first emission, 50000 rows': (a, timed) => loaded(a, timed, () => a.watchAll(userId: _u1)!.first),
-    if (watchCount) 'watchCount(u1) first emission, 50000 rows': (a, timed) => loaded(a, timed, () => a.watchCount(userId: _u1)!.first),
-    'synchronize, 50000 rows, nothing to transfer': _timedSync,
-    'synchronize, 50000 rows, 1% changed remotely': (a, timed) => _timedSync(a, timed, changedEvery: 100),
+    'readAll(u1), $n rows': (a, timed) => loaded(a, timed, () => a.readAll(userId: _u1)),
+    'watchAll(u1) first emission, $n rows': (a, timed) => loaded(a, timed, () => a.watchAll(userId: _u1)!.first),
+    if (watchCount) 'watchCount(u1) first emission, $n rows': (a, timed) => loaded(a, timed, () => a.watchCount(userId: _u1)!.first),
+    'synchronize, $n rows, nothing to transfer': (a, timed) => _timedSync(a, timed, n),
+    'synchronize, $n rows, 1% changed remotely': (a, timed) => _timedSync(a, timed, n, changedEvery: 100),
+    'first sync pulls $n rows into an empty store': (a, timed) => _timedFirstPull(a, timed, n),
+    'saveMany $n rows offline': (a, timed) => _timedOfflineUpload(a, timed, n, timeWrites: true),
+    'synchronize uploads $n rows written offline': (a, timed) => _timedOfflineUpload(a, timed, n, timeWrites: false),
   };
-  final rss = <String, ({int current, int peak})>{};
-  await runBenchSuite(title, args.contains('--runs') ? args : const ['--runs', '3'], {
-    for (final MapEntry(key: name, value: run) in cases.entries)
-      name: () => withAdapter(
-            (a) => run(a, (body) async {
-              final watch = Stopwatch()..start();
-              await body();
-              final elapsed = watch.elapsed;
-              rss[name] = (current: math.max(rss[name]?.current ?? 0, ProcessInfo.currentRss), peak: ProcessInfo.maxRss);
-              return elapsed;
-            }),
-          ),
-  });
-  print('\n| case | mode | RSS MB | peak RSS MB |\n|---|---|---:|---:|');
-  for (final MapEntry(key: name, value: (:current, :peak)) in rss.entries) {
-    print('| $name | ${isAot ? 'AOT' : 'JIT'} | ${current ~/ _mb} | ${peak ~/ _mb} |');
+  final only = args.contains('--only') ? args[args.indexOf('--only') + 1] : '';
+  final seen = <String, ({int before, int peak, Duration stall})>{};
+  await runBenchSuite(
+    '$title, $n rows',
+    args.contains('--runs') ? args : const ['--runs', '3'],
+    {
+      for (final MapEntry(key: name, value: run) in cases.entries)
+        if (name.contains(only))
+          name: () => withAdapter(
+                (a) => run(a, (body) async {
+                  final before = ProcessInfo.currentRss;
+                  final watch = Stopwatch()..start();
+                  final (_, stall) = await withLongestStall(body);
+                  final elapsed = watch.elapsed;
+                  final last = seen[name];
+                  seen[name] = (before: math.max(last?.before ?? 0, before), peak: ProcessInfo.maxRss, stall: last == null || stall > last.stall ? stall : last.stall);
+                  return elapsed;
+                }),
+              ),
+    },
+    // A warm-up run of a million rows costs as much as the timed one.
+    warmup: n > 100000 ? 0 : 1,
+  );
+  // The peak is the process's: run one case per process (`--only`) to read it per case.
+  print('\n| case | mode | RSS before MB | peak RSS MB | longest stall ms |\n|---|---|---:|---:|---:|');
+  for (final MapEntry(key: name, value: (:before, :peak, :stall)) in seen.entries) {
+    print('| $name | ${isAot ? 'AOT' : 'JIT'} | ${before ~/ _mb} | ${peak ~/ _mb} | ${stall.inMilliseconds} |');
   }
 }
 

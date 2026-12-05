@@ -29,3 +29,20 @@ String hiveBoxKey(String userId, String id) => '${_escape(userId)}::${_escape(id
     id: _unescape(key.substring(separator + 2)),
   );
 }
+
+/// A map as Hive hands it back (`Map<dynamic, dynamic>`, nested ones too) as
+/// the `Map<String, dynamic>` an entity's `fromMap` takes.
+Map<String, dynamic> normalizeHiveMap(Map<dynamic, dynamic> maybeMap) {
+  return Map.fromEntries(
+    maybeMap.entries.map((entry) {
+      final key = entry.key.toString();
+      final value = entry.value;
+      if (value is Map) {
+        return MapEntry(key, normalizeHiveMap(value));
+      } else if (value is List) {
+        return MapEntry(key, value.map((item) => item is Map ? normalizeHiveMap(item) : item).toList());
+      }
+      return MapEntry(key, value);
+    }),
+  );
+}

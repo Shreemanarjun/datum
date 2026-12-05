@@ -313,6 +313,17 @@ void runLocalAdapterConformanceTests({
 
         expect(await adapter.getPendingOperations('u2'), isEmpty);
       });
+
+      test('the count matches the queue, per user', () async {
+        await adapter.addPendingOperation('u1', op('op1'));
+        await adapter.addPendingOperation('u1', op('op2', entityId: 'b'));
+
+        expect(await adapter.getPendingOperationCount('u1'), 2);
+        expect(await adapter.getPendingOperationCount('u2'), 0);
+
+        await adapter.removePendingOperation('op1');
+        expect(await adapter.getPendingOperationCount('u1'), 1);
+      });
     });
 
     group('sync state', () {

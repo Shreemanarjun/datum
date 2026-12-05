@@ -37,7 +37,25 @@ class MockDeltaRemoteAdapter extends Mock implements RemoteAdapter<TestDatumEnti
 
 class MockCursorRemoteAdapter extends Mock implements RemoteAdapter<TestDatumEntity>, CursorSyncCapable<TestDatumEntity> {}
 
-class MockQueueManager extends Mock implements QueueManager<TestDatumEntity> {}
+class MockQueueManager extends Mock implements QueueManager<TestDatumEntity> {
+  // The count and the bulk removal follow `getPending` and `dequeue`, which
+  // the tests stub and verify.
+  @override
+  Future<int> getPendingCount(String userId) async => (await getPending(userId)).length;
+
+  @override
+  int get removed => 0;
+
+  @override
+  Future<List<DatumSyncOperation<TestDatumEntity>>> getPendingPage(String userId, {required int limit, int offset = 0}) async => (await getPending(userId)).skip(offset).toList();
+
+  @override
+  Future<void> dequeueAll(List<String> operationIds) async {
+    for (final id in operationIds) {
+      await dequeue(id);
+    }
+  }
+}
 
 TestDatumEntity entity(String id, {String value = 'v', DateTime? modifiedAt, int version = 1}) => TestDatumEntity(
       id: id,
@@ -106,7 +124,6 @@ void main() {
 
       when(() => connectivity.isConnected).thenAnswer((_) async => true);
       when(() => queue.getPending(any())).thenAnswer((_) async => []);
-      when(() => queue.getPendingCount(any())).thenAnswer((_) async => 0);
       when(() => queue.dequeue(any())).thenAnswer((_) async {});
       when(() => queue.update(any())).thenAnswer((_) async {});
       when(() => local.getSyncMetadata(any())).thenAnswer((_) async => storedMetadata);

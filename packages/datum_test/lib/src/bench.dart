@@ -59,6 +59,12 @@ Future<BenchStats> bench(
   ]);
 }
 
+/// Parses `--<name> 1000` from [args]; null when absent.
+int? parseIntArg(List<String> args, String name) {
+  final i = args.indexOf('--$name');
+  return i < 0 || i + 1 >= args.length ? null : int.parse(args[i + 1]);
+}
+
 /// Parses `--runs 3,5,10` (default [fallback]) from [args].
 List<int> parseRuns(List<String> args, {List<int> fallback = const [3, 10]}) {
   final i = args.indexOf('--runs');
@@ -70,13 +76,14 @@ List<int> parseRuns(List<String> args, {List<int> fallback = const [3, 10]}) {
 Future<void> runBenchSuite(
   String title,
   List<String> args,
-  Map<String, Future<Duration> Function()> cases,
-) async {
+  Map<String, Future<Duration> Function()> cases, {
+  int warmup = 1,
+}) async {
   print('\n### $title (${isAot ? 'AOT' : 'JIT'})\n');
   print(BenchStats.header);
   for (final runs in parseRuns(args)) {
     for (final MapEntry(:key, :value) in cases.entries) {
-      print((await bench(key, value, runs: runs)).row);
+      print((await bench(key, value, runs: runs, warmup: warmup)).row);
     }
   }
 }

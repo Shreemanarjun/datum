@@ -21,6 +21,7 @@ Design notes for the sync rules: `doc/SYNC_ENGINE_AUDIT.md`.
 
 ## Behavior changes
 
+- `saveMany` saves in slices of 200 rows, each its own local transaction, with a pause between: up to 200 rows are still all-or-nothing, and a bulk import no longer holds the isolate (40,000 rows: 2 s freeze, now 39 ms).
 - Live changes follow the pull rules: late or repeated events are ignored, a conflict with an unsynced edit goes to the resolver. A row a feed cannot place starts a sync (`reason: 'live'`).
 - A delta- or cursor-capable remote is always asked for changes; the "nothing changed" check is only for remotes that re-read everything.
 - `forceFullSync` pulls everything, also on delta and cursor remotes.
@@ -34,6 +35,7 @@ Design notes for the sync rules: `doc/SYNC_ENGINE_AUDIT.md`.
 
 ## Added
 
+- `LocalAdapter.getPendingOperationCount(userId)`, `getPendingOperationsPage(userId, limit:, offset:)` and `removePendingOperations(ids)`, all with default bodies: a store counts the queue without decoding it, hands it out a page at a time and drops an uploaded batch in one write.
 - State as signals: `statusSignal`, `healthSignal`, `metadataSignal`, `nextSyncTimeSignal` on `DatumManager`; `statusesSignal`, `metricsSignal`, `healthsSignal` on `Datum`. The stream getters are views of them.
 - `package:datum/signals.dart` exports all of `signals_core`; `datum.dart` leaves out the four functions `signals_flutter` replaces.
 - `DatumConfig.signalsDevTools` (default off): the engine removes the `signals_core` observer, which logs every write in debug builds.
@@ -79,6 +81,7 @@ Design notes for the sync rules: `doc/SYNC_ENGINE_AUDIT.md`.
 
 ## Performance
 
+- A million rows: every sync scenario completes (32–82 s on SQLite, AOT; the full sync timed out before), see `benchmark/README.md`. The engine walks a store by `PaginatedResult.nextCursor` when the store hands one out, reads the upload queue 5,000 operations at a time (a million queued rows: 870 MB, now 20 MB) and removes an uploaded batch in one write (40,000 queued rows: 23.6 s, now 2.8 s).
 - Against 1.1.0 (AOT medians): `push` ×500 86% faster, `watchAll` under a write burst 99%, a sync after one write ~100%, a 2,000-row pull 48%; see `benchmark/README.md`.
 - A pull reads the pending queue once, not once per batch of rows; the in-memory store queues and dequeues in constant time.
 - Watch streams coalesce bursts; no isolate per write; one pending-queue load per sync; bulk writes for pulled batches; one cycle per manager in `Datum.synchronize`.

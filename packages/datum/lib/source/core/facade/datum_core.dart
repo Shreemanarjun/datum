@@ -997,12 +997,14 @@ class Datum {
     required String userId,
     bool andSync = false,
     DatumSyncOptions<T>? syncOptions,
+    bool atomic = false,
   }) {
     return (items.isEmpty ? Datum.manager<T>() : _managerFor<T>(items.first)).saveMany(
       items: items,
       userId: userId,
       andSync: andSync,
       syncOptions: syncOptions,
+      atomic: atomic,
     );
   }
 
@@ -1011,12 +1013,14 @@ class Datum {
     required String userId,
     bool andSync = false,
     DatumSyncOptions<T>? syncOptions,
+    bool atomic = false,
   }) {
     return (items.isEmpty ? Datum.manager<T>() : _managerFor<T>(items.first)).saveMany(
       items: items,
       userId: userId,
       andSync: andSync,
       syncOptions: syncOptions,
+      atomic: atomic,
     );
   }
 

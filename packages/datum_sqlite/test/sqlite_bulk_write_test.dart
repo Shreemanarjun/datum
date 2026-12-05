@@ -33,7 +33,7 @@ void main() {
 
   tearDown(() => db.dispose());
 
-  test('saveMany and deleteMany save every row or none, queue included', () async {
+  test('an atomic saveMany, and deleteMany, save every row or none, queue included', () async {
     final manager = DatumManager<ConformanceEntity>(
       localAdapter: adapter,
       remoteAdapter: InMemoryRemoteAdapter<ConformanceEntity>(backend: InMemoryRemoteBackend(), fromMap: ConformanceEntity.fromMap),
@@ -44,7 +44,7 @@ void main() {
     await manager.initialize();
     addTearDown(manager.dispose);
 
-    await expectLater(manager.saveMany(items: [entity('a'), entity('b'), entity('bad'), entity('c')]), throwsStateError);
+    await expectLater(manager.saveMany(items: [entity('a'), entity('b'), entity('bad'), entity('c')], atomic: true), throwsStateError);
     expect(await adapter.readAll(), isEmpty, reason: 'the rows before the bad one are rolled back');
     expect(await manager.getPendingCount('u1'), 0, reason: 'and so are their queued uploads');
 

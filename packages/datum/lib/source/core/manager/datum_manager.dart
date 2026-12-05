@@ -994,6 +994,9 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     return (savedItem, syncResult);
   }
 
+  /// Saves [items] locally and queues them for upload, a frame's worth at a
+  /// time. With [atomic], in one local transaction instead: every row or
+  /// none, and the isolate is held until it ends.
   Future<List<T>> saveMany({
     required List<T> items,
     String? userId,
@@ -1002,12 +1005,10 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     bool forceRemoteSync = false,
     DatumSyncOptions<T>? syncOptions,
     DatumSyncScope? scope,
+    bool atomic = false,
   }) async {
     _ensureInitialized();
-    // One local transaction: a store that has them saves every row or none.
-    final savedItems = await transaction(() async => [
-          for (final item in items) await push(item: item, userId: userId, source: source, forceRemoteSync: forceRemoteSync),
-        ]);
+    final savedItems = await _sliced(items.length, (i) => push(item: items[i], userId: userId, source: source, forceRemoteSync: forceRemoteSync), atomic: atomic);
     if (andSync) {
       for (final user in {for (final item in items) userId ?? item.userId}) {
         await synchronize(user, options: syncOptions, scope: scope);
@@ -2728,10 +2729,32 @@ extension DatumManagerAutoSyncInfo<T extends DatumEntityInterface> on DatumManag
     DataSource source = DataSource.local,
     bool forceRemoteSync = false,
     DeleteBehavior? behavior,
+    bool atomic = false,
   }) async {
-    return transaction(() async => [
-          for (final id in ids)
-            if (await delete(id: id, userId: userId, source: source, forceRemoteSync: forceRemoteSync, behavior: behavior)) id,
-        ]);
+    final deleted = await _sliced(ids.length, (i) => delete(id: ids[i], userId: userId, source: source, forceRemoteSync: forceRemoteSync, behavior: behavior), atomic: atomic);
+    return [
+      for (final (i, wasDeleted) in deleted.indexed)
+        if (wasDeleted) ids[i],
+    ];
+  }
+
+  /// Runs [each] for 0 to [count], in local transactions that each end when
+  /// the frame budget is spent, with a pause after: bulk work never holds
+  /// the isolate. [atomic] makes it one transaction: all of it or none.
+  Future<List<R>> _sliced<R>(int count, Future<R> Function(int index) each, {required bool atomic}) async {
+    final budget = EventLoopBudget();
+    final results = <R>[];
+    var next = 0;
+    while (next < count) {
+      results.addAll(await transaction(() async {
+        final slice = <R>[];
+        do {
+          slice.add(await each(next++));
+        } while (next < count && (atomic || !budget.due));
+        return slice;
+      }));
+      await budget.pause();
+    }
+    return results;
   }
 }

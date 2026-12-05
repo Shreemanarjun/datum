@@ -12,7 +12,25 @@ class MockRemoteAdapter<T extends DatumEntityInterface> extends Mock implements 
 
 class MockConnectivityChecker extends Mock implements DatumConnectivityChecker {}
 
-class MockQueueManager<T extends DatumEntityInterface> extends Mock implements QueueManager<T> {}
+class MockQueueManager<T extends DatumEntityInterface> extends Mock implements QueueManager<T> {
+  // The count and the bulk removal follow `getPending` and `dequeue`, which
+  // the tests stub and verify.
+  @override
+  Future<int> getPendingCount(String userId) async => (await getPending(userId)).length;
+
+  @override
+  int get removed => 0;
+
+  @override
+  Future<List<DatumSyncOperation<T>>> getPendingPage(String userId, {required int limit, int offset = 0}) async => (await getPending(userId)).skip(offset).toList();
+
+  @override
+  Future<void> dequeueAll(List<String> operationIds) async {
+    for (final id in operationIds) {
+      await dequeue(id);
+    }
+  }
+}
 
 void main() {
   group('VectorClock Sync Integration', () {
@@ -62,7 +80,6 @@ void main() {
       );
 
       when(() => queueManager.getPending(any())).thenAnswer((_) async => []);
-      when(() => queueManager.getPendingCount(any())).thenAnswer((_) async => 0);
       when(() => localAdapter.getSyncMetadata(any())).thenAnswer((_) async => null);
       when(() => remoteAdapter.getSyncMetadata(any())).thenAnswer((_) async => null);
       when(() => localAdapter.getLastSyncResult(any())).thenAnswer((_) async => null);

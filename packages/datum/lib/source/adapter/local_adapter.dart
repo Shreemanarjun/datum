@@ -137,6 +137,16 @@ abstract class LocalAdapter<T extends DatumEntityInterface> {
   /// Get all pending sync operations.
   Future<List<DatumSyncOperation<T>>> getPendingOperations(String userId);
 
+  /// The queued operations of [userId] after the first [offset], in queue
+  /// order. [limit] is a hint: a store that can page returns at most that
+  /// many, so a long queue is never all in memory; the default returns the rest.
+  Future<List<DatumSyncOperation<T>>> getPendingOperationsPage(String userId, {required int limit, int offset = 0}) async =>
+      (await getPendingOperations(userId)).skip(offset).toList();
+
+  /// How many operations are queued for [userId]. A store overrides it to
+  /// count without decoding the queue.
+  Future<int> getPendingOperationCount(String userId) async => (await getPendingOperations(userId)).length;
+
   /// Add a new pending operation to the queue.
   Future<void> addPendingOperation(
     String userId,
@@ -145,6 +155,14 @@ abstract class LocalAdapter<T extends DatumEntityInterface> {
 
   /// Remove a pending operation from the queue after it has been synced.
   Future<void> removePendingOperation(String operationId);
+
+  /// Removes the queued operations [operationIds]. A store overrides it to
+  /// remove them in one write.
+  Future<void> removePendingOperations(List<String> operationIds) async {
+    for (final id in operationIds) {
+      await removePendingOperation(id);
+    }
+  }
 
   /// Retrieve metadata about the user's sync state.
   Future<DatumSyncMetadata?> getSyncMetadata(String userId);

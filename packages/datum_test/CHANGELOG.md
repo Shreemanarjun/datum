@@ -3,7 +3,8 @@
 - `runSyncConformanceMatrix`: the sync-stack suite for one local adapter against four remotes (in-memory, in-memory that guards writes, HTTP by timestamp, HTTP by cursor).
 - Sync-stack suite additions: the conflict matrix (16 situations x 4 resolver policies x both directions, three devices), overlapping uploads, scoped syncs, lost acknowledgements, expired sessions (401), rejected writes (403), `Retry-After`, `push(expectedVersion:)`, clock skew, backoff, `includeDeletes`.
 - `runLargeQueueConformanceTests`: 20,000 operations queued offline upload in one sync.
-- `runScaleBenchSuite` / `runScaleMemoryGuardTest`: 50,000 rows, time and resident memory.
+- `runScaleBenchSuite` / `runScaleMemoryGuardTest`: 50,000 rows, time and resident memory. The suite takes `--rows 1000000` and `--only <case>`, adds a first pull into an empty store, `saveMany` and an upload of rows written offline, and reports the longest event-loop stall.
+- Local adapter conformance checks `getPendingOperationCount` per user; `InMemoryRemoteAdapter.readAll` decodes with pauses.
 - `runConvergenceFuzzTests(resolver:, direction:)`.
 - `runInterleavingExhaustiveTests`: two devices and one row through every order of up to 4 edits, deletes and syncs, for three resolver policies, both sync directions and both in-memory remotes.
 - `runKeyNamingConformanceTests` + `SnakeKeyedEntity`: snake_case keys, timestamp precision, soft deletes, device-only fields (a fixed schema needs a `note` column).

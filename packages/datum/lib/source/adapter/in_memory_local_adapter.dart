@@ -227,6 +227,9 @@ class InMemoryLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<
   Future<List<DatumSyncOperation<T>>> getPendingOperations(String userId) async => List.of(_pendingOps[userId]?.values ?? const []);
 
   @override
+  Future<int> getPendingOperationCount(String userId) async => _pendingOps[userId]?.length ?? 0;
+
+  @override
   Future<void> addPendingOperation(String userId, DatumSyncOperation<T> operation) async {
     (_pendingOps[userId] ??= {})[operation.id] = operation;
   }

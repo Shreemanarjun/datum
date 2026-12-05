@@ -38,7 +38,7 @@ tool/changelog_gate.sh ${BASE:+"$BASE"}
 # Duplication may not grow: ceilings are today's share of duplicated lines.
 if command -v deslop >/dev/null; then
   echo "== duplication"
-  for entry in datum:11.5 datum_test:6.1 datum_hive:48.7 datum_sqlite:4.2 datum_generator:10.6; do
+  for entry in datum:11.5 datum_test:6.1 datum_hive:46.6 datum_sqlite:4.2 datum_generator:10.6; do
     out=$(mktemp -d)
     deslop "packages/${entry%%:*}/lib" --fail-over "${entry##*:}" --no-incremental --nohtml --nojson --output "$out/report" >/dev/null 2>&1 ||
       { echo "duplication in packages/${entry%%:*}/lib rose above ${entry##*:}%: run deslop packages/${entry%%:*}/lib" >&2; exit 1; }

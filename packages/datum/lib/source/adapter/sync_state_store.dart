@@ -45,6 +45,9 @@ mixin SyncStateInKeyValueStore<T extends DatumEntityInterface> on LocalAdapter<T
       ];
 
   @override
+  Future<int> getPendingOperationCount(String userId) async => (await _values(_queue)).where((queued) => queued['owner'] == userId).length;
+
+  @override
   Future<void> addPendingOperation(String userId, DatumSyncOperation<T> operation) => writeSyncState('$_queue${operation.id}', {'owner': userId, 'operation': operation.toMap()});
 
   @override

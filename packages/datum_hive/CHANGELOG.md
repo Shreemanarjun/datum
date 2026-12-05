@@ -1,5 +1,6 @@
 ## 2.0.0
 
+- `getPendingOperationCount` counts without decoding; `removePendingOperations` is one `deleteAll`.
 - `getPendingOperations` filters, sorts and decodes a long queue without holding a frame.
 - **Pure Dart:** depends on `hive_ce`; Flutter apps add `hive_ce_flutter` themselves for `Hive.initFlutter()`.
 - The pending queue is one entry per operation (`<box>_pending_queue`); old `<box>_pending_ops` data migrates on open.

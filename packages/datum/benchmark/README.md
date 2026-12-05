@@ -35,9 +35,45 @@ Median of 10 runs, ms, Apple M1 Pro, Dart 3.13.4. Negative is faster.
   spread between runs is up to 90 ms.
 - `datum_hive` 1.1.0 needs Flutter, so it has no VM baseline.
 
-## 50,000 rows
+## 50,000 to 1,000,000 rows
 
-`datum_sqlite/benchmark/*_scale_benchmark.dart` and
-`datum_hive/benchmark/*_scale_benchmark.dart` load 50,000 rows, read them and
-run a full sync, reporting time and resident memory. A full sync of 50,000
-unchanged rows takes about 1.2 s and peaks under 200 MB (AOT).
+`datum_sqlite/benchmark/sqlite_scale_benchmark.dart` and
+`datum_hive/benchmark/hive_scale_benchmark.dart` load `--rows` rows (default
+50,000), read them, sync them, pull them into an empty store and upload them
+after writing them offline. They report time, resident memory and the longest
+time the isolate went without running a timer (what a UI shows as a freeze).
+
+```sh
+cd packages/datum_sqlite
+dart compile exe benchmark/sqlite_scale_benchmark.dart -o /tmp/scale
+/tmp/scale --rows 1000000 --runs 1 --only 'first sync'   # one case per process
+```
+
+1,000,000 rows of one user, AOT, Apple M1 Pro, one run per case; every case
+checks its result (rows stored, rows uploaded, queue empty).
+
+| Case | SQLite time | SQLite freeze | Hive time | Hive freeze |
+|---|---:|---:|---:|---:|
+| Full sync, nothing to transfer | 32.4 s | 37 ms | 36.4 s | 101 ms |
+| Full sync, 1% changed remotely | 36.4 s | 35 ms | 35.9 s | 104 ms |
+| First sync pulls every row into an empty store | 41.7 s | 35 ms | 69.2 s | 101 ms |
+| `saveMany` of every row, offline | 110.2 s | 94 ms | 106.2 s | 22 ms |
+| Sync uploads every row written offline | 81.8 s | 86 ms | 47.3 s | 744 ms |
+| `readAll` | 6.3 s | 39 ms | 5.2 s | 105 ms |
+| `watchCount`, first emission | 32 ms | 32 ms | n/a | n/a |
+| Adapter `createAll`, one call | 10.8 s | 10.8 s | 36.3 s | 65 ms |
+
+- **Memory, SQLite.** An upload reads the queue 5,000 operations at a time:
+  uploading a million rows raises resident memory by 20 MB (measured against
+  a remote that stores nothing). A full sync or a first pull holds the
+  remote's rows as one list: 130 to 190 MB more.
+- **Memory, Hive.** Boxes live in memory: 1.7 to 3.8 GB at a million rows,
+  and the upload sorts the whole queue in one step (the 744 ms). Use SQLite
+  for stores this large.
+- **The freezes that remain on SQLite** are `COUNT(*)` over a million rows
+  (30 to 40 ms, once per count) and one 200-row `saveMany` slice.
+- **One transaction is one freeze.** The adapter's `createAll` with a million
+  rows holds the isolate for its whole run; `saveMany` writes slices of 200.
+- **Sync timeout.** `DatumConfig.syncTimeout` defaults to 2 minutes. These
+  runs fit on a desktop; raise it for a store this size on a phone.
+- At 50,000 rows a full sync takes about 1.6 s on SQLite.

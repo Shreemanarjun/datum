@@ -158,7 +158,7 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
     await checkForUserSwitch(userId);
 
     // Loaded once and reused by the pre-check and the start snapshot.
-    final pendingAtStart = (await queueManager.getPending(userId)).length;
+    final pendingAtStart = await queueManager.getPendingCount(userId);
     final skipped = await _preflightSkip(userId, options, scope, pendingAtStart, snapshot.pendingOperations);
     if (skipped != null) return (skipped, <DatumSyncEvent<T>>[]);
 
@@ -394,71 +394,70 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
     DatumSyncOptions<T>? options,
     List<DatumSyncEvent<T>> generatedEvents,
   ) async {
-    int cumulativeBytesPushed = 0;
-    int bytesPushed = 0;
     _blockedEntityIds.clear();
     _retryAfter = null;
-    final budget = EventLoopBudget();
-    final pending = await queueManager.getPending(userId);
-    // A long queue is a long read: let a frame through before working on it.
-    await budget.pause();
+    final push = _PushState<T>(userId, await queueManager.getPendingCount(userId), _batchSize(options), generatedEvents, holdDeletes: options?.includeDeletes == false);
+    // The queue is read a page at a time, so a long one is never all in
+    // memory. [kept]: operations read so far that are still queued.
+    var kept = 0;
+    while (push.read < push.total && _isSyncing) {
+      final removedBefore = queueManager.removed;
+      final page = await queueManager.getPendingPage(userId, limit: _queuePage, offset: kept);
+      if (page.isEmpty) break;
+      await _pushPage(push, page);
+      kept += page.length - (queueManager.removed - removedBefore);
+    }
+    if (push.pushing == 0) logger.info('No pending changes to push for user $userId.');
+    return push.bytes;
+  }
+
+  bool get _isSyncing => statusSignal.peek().status == DatumSyncStatus.syncing;
+
+  /// Uploads one page of the queue.
+  Future<void> _pushPage(_PushState<T> push, List<DatumSyncOperation<T>> page) async {
+    // A long page is a long read: let a frame through before working on it.
+    await push.budget.pause();
+    push.read += page.length;
     // Parked ops, and deletes held back by `includeDeletes: false`, stay
     // queued; nothing later for the same entity may overtake them.
-    final holdDeletes = options?.includeDeletes == false;
-    final held = {
-      for (final op in pending)
-        if (op.isParked || (holdDeletes && op.type == DatumOperationType.delete)) op.entityId
-    };
-    final operationsToProcess = [
-      for (final op in pending)
-        if (!held.contains(op.entityId)) op
+    push.held.addAll([
+      for (final op in page)
+        if (op.isParked || (push.holdDeletes && op.type == DatumOperationType.delete)) op.entityId
+    ]);
+    final operations = [
+      for (final op in page)
+        if (!push.held.contains(op.entityId)) op
     ];
-    if (operationsToProcess.isEmpty) {
-      logger.info('No pending changes to push for user $userId.');
-      return 0;
-    }
-
     // Group consecutive operations of the same type to enable batching.
-    final groups = await _groupOperations(operationsToProcess, _batchSize(options), budget);
-
-    logger.info(
-      'Pushing ${operationsToProcess.length} changes (in ${groups.length} batches) for user $userId...',
-    );
-
+    final groups = await _groupOperations(operations, push.batchSize, push.budget);
+    if (groups.isEmpty) return;
+    push.pushing += operations.length;
+    logger.info('Pushing ${operations.length} changes (in ${groups.length} batches) for user ${push.userId}...');
+    // Batches of the pages still to come, for the progress total.
+    final unread = (push.total - push.read).clamp(0, push.total);
+    final before = push.batchesDone, after = push.batchSize > 0 ? (unread / push.batchSize).ceil() : unread;
     // The main `synchronize` method has a try-catch that will handle any
     // exceptions thrown by the execution strategy.
     await config.syncExecutionStrategy.execute(
       groups,
       (DatumSyncOperation<T> op) async {
-        final size = await _processPendingOperation(op, generatedEvents: generatedEvents);
-        cumulativeBytesPushed += size;
-        bytesPushed += size;
+        push.bytes += await _processPendingOperation(op, generatedEvents: push.events);
         // Here, so it holds for every execution strategy.
-        await budget.pause();
+        await push.budget.pause();
       },
-      () => statusSignal.peek().status != DatumSyncStatus.syncing,
-      (completed, total) {
-        if (!statusSignal.disposed && !eventController.isClosed) {
-          // The status should remain 'syncing' while progress is being reported.
-          // Only the progress value within the snapshot is updated.
-          final progress = total > 0 ? completed / total : 1.0;
-          statusSignal.set(
-            statusSignal.peek().copyWith(progress: progress),
-          );
-          final progressEvent = DatumSyncProgressEvent<T>(
-            userId: userId,
-            completed: completed,
-            total: total,
-            // Note: byte counts are now emitted from _processPendingOperation
-            // and aggregated here to provide a running total.
-            bytesPushed: cumulativeBytesPushed,
-          );
-          generatedEvents.add(progressEvent);
-          _notifyObservers(progressEvent);
-        }
-      },
+      () => !_isSyncing,
+      (completed, pageTotal) => _reportPushProgress(push, before + completed, before + pageTotal + after),
     );
-    return bytesPushed;
+    push.batchesDone += groups.length;
+  }
+
+  void _reportPushProgress(_PushState<T> push, int completed, int total) {
+    if (statusSignal.disposed || eventController.isClosed) return;
+    // The status stays 'syncing' while progress is reported: only the value changes.
+    statusSignal.set(statusSignal.peek().copyWith(progress: total > 0 ? completed / total : 1.0));
+    final progressEvent = DatumSyncProgressEvent<T>(userId: push.userId, completed: completed, total: total, bytesPushed: push.bytes);
+    push.events.add(progressEvent);
+    _notifyObservers(progressEvent);
   }
 
   Future<int> _processPendingOperation(
@@ -1619,14 +1618,20 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
       yield await localAdapter.readAll(userId: userId);
       return;
     }
+    // A store that hands out cursors is walked by them: no page re-reads the ones before it.
+    String? cursor;
     for (var page = 1, more = true; more; page++) {
-      final result = await localAdapter.readAllPaginated(PaginationConfig(pageSize: _hashPage, currentPage: page), userId: userId);
+      final result = await localAdapter.readAllPaginated(PaginationConfig(pageSize: _hashPage, currentPage: page, cursor: cursor), userId: userId);
       yield result.items;
       more = result.hasMore;
+      cursor = result.nextCursor;
     }
   }
 
   static const _hashPage = 200;
+
+  /// Queued operations read, and held in memory, at a time during an upload.
+  static const _queuePage = 1000;
 
   /// Rows converted between two looks at the clock.
   static const _hashSlice = 200;
@@ -1724,19 +1729,18 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
     try {
       final (:refused, :missing) = await DatumWriteContext.run([for (final op in batch.operations) op.id], () => _sendBatch(batch));
 
-      // A dequeue may be a store write that completes at once (a SQLite commit).
-      final budget = EventLoopBudget();
-      final gone = <DatumSyncOperation<T>>[];
+      final gone = <DatumSyncOperation<T>>[], sent = <DatumSyncOperation<T>>[];
       for (final op in batch.operations) {
         if (refused.contains(op.entityId)) {
           _refuse(op);
-        } else if (missing.contains(op.entityId)) {
-          gone.add(op);
         } else {
-          await queueManager.dequeue(op.id);
-          _notifyPostOperationObservers(op, success: true);
-          await budget.pause();
+          (missing.contains(op.entityId) ? gone : sent).add(op);
         }
+      }
+      // One write for the batch: a commit per operation made a long upload slow.
+      await queueManager.dequeueAll([for (final op in sent) op.id]);
+      for (final op in sent) {
+        _notifyPostOperationObservers(op, success: true);
       }
       // Rows gone remotely: each edit goes again on its own, which recreates
       // the row. Not through the batch fallback: the other edits are applied.
@@ -1777,6 +1781,24 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
     }
     return bytes;
   }
+}
+
+/// What one upload carries from page to page of the queue.
+class _PushState<T extends DatumEntityInterface> {
+  _PushState(this.userId, this.total, this.batchSize, this.events, {required this.holdDeletes});
+
+  final String userId;
+
+  /// Operations queued when the upload started.
+  final int total;
+  final int batchSize;
+  final List<DatumSyncEvent<T>> events;
+  final bool holdDeletes;
+  final budget = EventLoopBudget();
+
+  /// Entities with a parked operation or a held-back delete.
+  final held = <String>{};
+  int read = 0, batchesDone = 0, pushing = 0, bytes = 0;
 }
 
 /// A special exception to carry events back up the call stack on failure.

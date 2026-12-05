@@ -82,7 +82,7 @@ void main() {
     await manager.push(item: _entity('a'), userId: 'u1');
     await manager.synchronize('u1');
 
-    await expectLater(manager.saveMany(items: [_entity('b'), _entity('full')], userId: 'u1'), throwsStateError);
+    await expectLater(manager.saveMany(items: [_entity('b'), _entity('full')], userId: 'u1', atomic: true), throwsStateError);
     expect((await local.readAll(userId: 'u1')).map((e) => e.id), ['a'], reason: 'the row saved before the failure was rolled back');
     await manager.deleteMany(['a'], userId: 'u1');
     await manager.synchronize('u1');
