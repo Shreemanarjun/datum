@@ -108,7 +108,7 @@ Suite: `datum_test/lib/src/sync_stack_conformance.dart` (`_conflictTests`)
 - `concurrent same-version edits resolve by last-write-wins and converge`
 - `a stale remote row does not clobber a newer local one`
 - `two devices editing concurrently converge on the later write`
-- `clock skew: LWW follows device wall clocks, so a device running 10 min ahead beats a later real-time edit (documents current behavior; see API_AND_TESTING_REVIEW #10)`
+- `clock skew: LWW follows device wall clocks, so a device running 10 min ahead beats a later real-time edit (documents current behavior: there is no hybrid logical clock)`
 - `an upload that fails leaves the edit in place for every resolver: the unchanged remote row is not a competing version`
 - `two devices upload edits of one row without seeing each other, one of them twice: a remote that guards writes hands it to the resolver, one that accepts every write keeps the last upload`
 - `a remote edit of a row this device never touched is taken as is, whatever the resolver; an unsynced local edit of it is a conflict`

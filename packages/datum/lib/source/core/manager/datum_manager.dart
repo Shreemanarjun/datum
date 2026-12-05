@@ -108,6 +108,9 @@ class _WeakObserver<U extends Object> {
   U? get target => _ref.target;
 }
 
+/// A call that carries entities takes the user from them; a call about a
+/// user names it. A manager serves several users at once, so there is no
+/// implicit current user.
 class DatumManager<T extends DatumEntityInterface> with Disposable implements RelatedSource<T> {
   final LocalAdapter<T> localAdapter;
   final RemoteAdapter<T> remoteAdapter;

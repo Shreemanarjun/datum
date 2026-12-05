@@ -1257,7 +1257,7 @@ void _conflictTests(_Stack s) {
 
   test('clock skew: LWW follows device wall clocks, so a device running '
       '10 min ahead beats a later real-time edit (documents current '
-      'behavior; see API_AND_TESTING_REVIEW #10)', () async {
+      'behavior: there is no hybrid logical clock)', () async {
     final ahead = await s.device();
     final honest = await s.device();
     await _seedSynced(ahead, ['x']);

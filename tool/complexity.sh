@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Local cognitive-complexity gate (not run in CI). Extra args pass through:
+# Cognitive-complexity gate, run by CI and tool/check.sh. Extra args pass through:
 #   tool/complexity.sh                                  # absolute ceilings
 #   tool/complexity.sh -v                               # + per-function breakdown
 #   tool/complexity.sh --git-diff=main --fail-on-increase   # budgeted ratchet vs main

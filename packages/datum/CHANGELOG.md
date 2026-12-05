@@ -490,8 +490,7 @@ All changes below are additive and backward compatible unless noted.
 - **docs**: new `doc/API_GUIDE.md` covering querying, relations, results/errors,
   and configuration.
 
-See `doc/ADAPTERS_AND_MIGRATIONS_GUIDE.md` (Drift/Isar/migrations) and
-`doc/API_DESIGN_AND_TESTING_PLAN.md` for details.
+See `doc/ADAPTERS_AND_MIGRATIONS_GUIDE.md` (Drift/Isar/migrations) for details.
 
 
 # 1.0.4

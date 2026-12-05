@@ -1,18 +1,6 @@
 {
   "version": 2,
   "skills": {
-    "dart-best-practices": {
-      "source": "kevmoo/dash_skills",
-      "sourceType": "github",
-      "skillPath": "skills/dart-best-practices/SKILL.md",
-      "computedHash": "5704a631551e93fd5753ef5a7b0d62fad067468e18bb1171b5ea7f3798fc8a82"
-    },
-    "dart-modern-features": {
-      "source": "kevmoo/dash_skills",
-      "sourceType": "github",
-      "skillPath": "skills/dart-modern-features/SKILL.md",
-      "computedHash": "3293aca0018f3f1dcb7955a875cb99f435660707cb3d2896c7e415dcd780de06"
-    },
     "deslop": {
       "source": "cursor/plugins",
       "sourceType": "github",
@@ -24,27 +12,6 @@
       "sourceType": "github",
       "skillPath": "skills/deslop-duplication-audit/SKILL.md",
       "computedHash": ""
-    },
-    "signals-dart": {
-      "source": "rodydavis/signals.dart",
-      "commit": "4493bd8117170ce7cdf2d0d6346fa8db2dac43e5",
-      "sourceType": "github",
-      "skillPath": "skills/signals-dart/SKILL.md",
-      "computedHash": "edb284ed78bcde41276db72eab7a430b6454e31d333afa357edfc71884ba8e8b"
-    },
-    "signals-flutter": {
-      "source": "rodydavis/signals.dart",
-      "commit": "4493bd8117170ce7cdf2d0d6346fa8db2dac43e5",
-      "sourceType": "github",
-      "skillPath": "skills/signals-flutter/SKILL.md",
-      "computedHash": "052e67dabc2dda5638bf6185111b82c3c4f8cff22d835733e86a93b941476ce8"
-    },
-    "signals-lint": {
-      "source": "rodydavis/signals.dart",
-      "commit": "4493bd8117170ce7cdf2d0d6346fa8db2dac43e5",
-      "sourceType": "github",
-      "skillPath": "skills/signals-lint/SKILL.md",
-      "computedHash": "8c08012f878c2d6ce08d98bb7202ce6c3afe9ba1f001c5f3b80305c73470944e"
     }
   }
 }
