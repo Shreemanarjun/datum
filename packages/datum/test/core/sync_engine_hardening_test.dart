@@ -40,40 +40,6 @@ MockConnectivityChecker _connected() {
 }
 
 void main() {
-  group('DatumConfig.sanitizedForIsolate (isolate-sync sanitization bug)', () {
-    test('actually clears unsendable callbacks (copyWith could not)', () {
-      final config = DatumConfig<DatumEntityInterface>(
-        initialUserId: () async => 'u1',
-        onMigrationError: (e, s) async {},
-        syncDirectionResolver: (pending, dir) => dir,
-        defaultConflictResolver: LastWriteWinsResolver<DatumEntityInterface>(),
-        schemaVersion: 3,
-        remoteSyncBatchSize: 42,
-      );
-
-      // The old code used copyWith(x: null), which keeps the old value — prove
-      // that copyWith alone cannot clear the callbacks…
-      final viaCopyWith = config.copyWith<TestEntity>(
-        onMigrationError: null,
-        syncDirectionResolver: null,
-      );
-      expect(viaCopyWith.onMigrationError, isNotNull, reason: 'copyWith(null) keeps the value');
-      expect(viaCopyWith.syncDirectionResolver, isNotNull);
-
-      // …and that the dedicated sanitizer does clear them.
-      final sanitized = config.sanitizedForIsolate<TestEntity>();
-      expect(sanitized.initialUserId, isNull);
-      expect(sanitized.onMigrationError, isNull);
-      expect(sanitized.syncDirectionResolver, isNull);
-
-      // Non-callback settings survive, and the resolver crosses the generic
-      // boundary instead of being dropped.
-      expect(sanitized.schemaVersion, 3);
-      expect(sanitized.remoteSyncBatchSize, 42);
-      expect(sanitized.defaultConflictResolver, isA<DatumConflictResolver<TestEntity>>());
-    });
-  });
-
   group('SequentialRequestStrategy shared-queue dispose (hang bug)', () {
     test('const instances are canonicalized to one shared instance', () {
       const a = SequentialRequestStrategy();
@@ -229,23 +195,34 @@ void main() {
       await manager.initialize();
       addTearDown(manager.dispose);
 
-      // Divergent copies with NO pending ops (both edited independently).
+      // Divergent copies with NO pending ops: both devices edited the same
+      // version independently.
       await local.create(TestEntity(id: 'e1', userId: 'u1', name: 'local-edit', value: 1, modifiedAt: DateTime(2030), createdAt: DateTime(2024), version: 2));
-      remote.addRemoteItem('u1', TestEntity(id: 'e1', userId: 'u1', name: 'remote-edit', value: 10, modifiedAt: DateTime(2030, 2), createdAt: DateTime(2024), version: 3));
+      remote.addRemoteItem('u1', TestEntity(id: 'e1', userId: 'u1', name: 'remote-edit', value: 10, modifiedAt: DateTime(2030, 2), createdAt: DateTime(2024), version: 2));
 
       final first = await manager.synchronize('u1');
       expect(first.conflictsResolved, 1);
       expect((await manager.read('e1', userId: 'u1'))?.name, 'merged');
-      // The merged winner was queued for push (previously nothing was queued,
-      // so the remote never converged and the merge re-fired every sync).
-      expect(first.pendingOperations, isNotEmpty);
-
-      final second = await manager.synchronize('u1'); // delivers the merged winner
-      expect(second.failedCount, 0);
+      // Pull first (the default): the winner is uploaded in the same cycle.
+      expect(first.pendingOperations, isEmpty);
       expect((await remote.read('e1', userId: 'u1'))?.name, 'merged', reason: 'remote must converge on the merged value');
 
-      final third = await manager.synchronize('u1');
-      expect(third.conflictsResolved, 0, reason: 'the same conflict must not re-fire forever');
+      final second = await manager.synchronize('u1');
+      expect(second.conflictsResolved, 0, reason: 'the same conflict must not re-fire forever');
+
+      // Push first: the winner is found after this cycle's upload, so it
+      // waits for the next one. Forced: the rows below bypass the engine.
+      const pushFirst = DatumSyncOptions<TestEntity>(direction: SyncDirection.pushThenPull, forceFullSync: true);
+      await local.update(TestEntity(id: 'e1', userId: 'u1', name: 'local-again', value: 1, modifiedAt: DateTime(2032), createdAt: DateTime(2024), version: 9));
+      manager.invalidateMetadataHash('u1'); // a write around the manager has to say so
+      remote.addRemoteItem('u1', TestEntity(id: 'e1', userId: 'u1', name: 'remote-again', value: 10, modifiedAt: DateTime(2032, 2), createdAt: DateTime(2024), version: 9));
+      final third = await manager.synchronize('u1', options: pushFirst);
+      expect(third.conflictsResolved, 1);
+      expect(third.pendingOperations, isNotEmpty);
+      final fourth = await manager.synchronize('u1', options: pushFirst); // delivers the merged winner
+      expect(fourth.failedCount, 0);
+      expect((await remote.read('e1', userId: 'u1'))?.version, 10);
+      expect((await manager.synchronize('u1', options: pushFirst)).conflictsResolved, 0);
     });
 
     test('pause mid-sync yields a cancelled result, keeps paused status, no metadata stamp', () async {

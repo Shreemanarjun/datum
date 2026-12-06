@@ -9,7 +9,7 @@
 //   1. SQLite (datum_sqlite — file-backed, query pushdown, real DDL migration)
 //   2. Hive   (datum_hive — box-backed, raw-map migration)
 //
-// Every phase is timed; a benchmark table is printed at the end and reported
+// 1,000 writes, reads, updates and pulls per backend. Every phase is timed; a benchmark table is printed at the end and reported
 // through the integration_test binding for machine consumption.
 //
 // Run on an iOS simulator:
@@ -258,8 +258,9 @@ class Bench {
 // Per-backend suite
 // ---------------------------------------------------------------------------
 
-const batchSize = 300;
-const pullSize = 100;
+const batchSize = 1000;
+const pullSize = 1000;
+const stressSize = 10000;
 
 class SuiteContext {
   late Directory dir;
@@ -341,6 +342,28 @@ void registerBackendSuite({
       expect(await ctx.manager.count(userId: 'u1'), batchSize);
     });
 
+    testWidgets('read by id × $batchSize returns every row', (tester) async {
+      var found = 0;
+      await bench.run('read by id', () async {
+        for (var i = 0; i < batchSize; i++) {
+          if ((await ctx.manager.read('b$i', userId: 'u1'))?.title == 'batch $i') found++;
+        }
+      }, ops: batchSize);
+      expect(found, batchSize);
+    });
+
+    testWidgets('update × $batchSize, one push each, keeps every edit', (tester) async {
+      await bench.run('update (read + push)', () async {
+        for (var i = 0; i < batchSize; i++) {
+          final item = (await ctx.manager.read('b$i', userId: 'u1'))!;
+          await ctx.manager.push(item: item.copyWith(title: 'edited $i', modifiedAt: DateTime.now()), userId: 'u1');
+        }
+      }, ops: batchSize);
+      final all = await ctx.manager.readAll(userId: 'u1');
+      expect(all, hasLength(batchSize));
+      expect(all.where((e) => e.title == 'edited ${e.id.substring(1)}'), hasLength(batchSize));
+    });
+
     testWidgets('query: filter + sort + paginate', (tester) async {
       const iterations = 20;
       late List<BenchItem> page;
@@ -387,6 +410,7 @@ void registerBackendSuite({
       );
       expect(result.failedCount, 0);
       expect(ctx.server.storage['u1']?.length, batchSize + 1);
+      expect(ctx.server.storage['u1']!.values.where((row) => '${row['title']}'.startsWith('edited ')), hasLength(batchSize), reason: 'every edit reached the server');
     });
 
     testWidgets('incremental second cycle is a near no-op', (tester) async {
@@ -489,6 +513,63 @@ void registerBackendSuite({
       expect(mine.map((e) => e.id), isNot(contains('theirs')));
       expect(theirs.map((e) => e.id), ['theirs']);
       expect(ctx.server.storage['u2']?.keys, ['theirs']);
+    });
+
+    testWidgets('oversized push: $stressSize rows queued offline upload in one sync', (tester) async {
+      await ctx.manager.saveMany(items: [for (var i = 0; i < stressSize; i++) make('x$i', userId: 'big', title: 'stress $i', priority: i % 7)], userId: 'big');
+      final (result, stall) = await bench.run('sync push ($stressSize ops)', () => withLongestStall(() => ctx.manager.synchronize('big')), ops: stressSize);
+      // ignore: avoid_print
+      print('[$backend] longest UI-isolate stall, $stressSize-op push: ${stall.inMicroseconds / 1000} ms');
+      expect(result.failedCount, 0);
+      expect(stall, lessThan(const Duration(milliseconds: 100)), reason: 'the UI isolate must never freeze');
+      expect(await ctx.manager.getPendingCount('big'), 0);
+      final rows = ctx.server.storage['big']!;
+      expect(rows, hasLength(stressSize));
+      expect([for (var i = 0; i < stressSize; i++) rows['x$i']?['title']], [for (var i = 0; i < stressSize; i++) 'stress $i']);
+      expect((await bench.run('idle sync ($stressSize rows)', () => ctx.manager.synchronize('big'))).syncedCount, 0);
+    });
+
+    testWidgets('oversized pull: $stressSize remote rows land intact', (tester) async {
+      for (var i = 0; i < stressSize; i++) {
+        ctx.server.seed('big2', make('y$i', userId: 'big2', title: 'remote $i', priority: i % 7).toDatumMap(target: MapTarget.remote));
+      }
+      final (result, stall) = await bench.run('sync pull ($stressSize rows)', () => withLongestStall(() => ctx.manager.synchronize('big2')), ops: stressSize);
+      // ignore: avoid_print
+      print('[$backend] longest UI-isolate stall, $stressSize-row pull: ${stall.inMicroseconds / 1000} ms');
+      expect(result.failedCount, 0);
+      expect(stall, lessThan(const Duration(milliseconds: 100)), reason: 'the UI isolate must never freeze');
+      final local = {for (final e in await ctx.local.readAll(userId: 'big2')) e.id: e};
+      expect(local, hasLength(stressSize));
+      expect(local.values.where((e) => e.title != 'remote ${e.id.substring(1)}' || e.priority != int.parse(e.id.substring(1)) % 7), isEmpty);
+    });
+
+    testWidgets('edits and deletes during a sync, then remote edits, converge on both sides', (tester) async {
+      final seeder = await ctx.seeder();
+      final inFlight = ctx.manager.synchronize('big');
+      for (var i = 0; i < 300; i++) {
+        final item = (await ctx.manager.read('x$i', userId: 'big'))!;
+        await ctx.manager.push(item: item.copyWith(title: 'local edit $i', modifiedAt: DateTime.now()), userId: 'big');
+      }
+      for (var i = 300; i < 400; i++) {
+        await ctx.manager.delete(id: 'x$i', userId: 'big');
+      }
+      expect((await inFlight).failedCount, 0);
+      expect((await ctx.manager.synchronize('big')).failedCount, 0);
+      // Another device edits rows this one never touched, and rows it edited.
+      for (final i in [for (var i = 250; i < 300; i++) i, for (var i = 400; i < 450; i++) i]) {
+        final row = (await ctx.local.read('x$i', userId: 'big'))!;
+        await seeder.update(row.copyWith(title: 'remote edit $i', modifiedAt: DateTime.now().add(const Duration(seconds: 1)), version: row.version + 1));
+      }
+      await bench.run('converging sync (100 remote edits)', () => ctx.manager.synchronize('big'), ops: 100);
+      expect(await ctx.manager.getPendingCount('big'), 0);
+      String expected(int i) => i >= 250 && i < 300 || i >= 400 && i < 450 ? 'remote edit $i' : i < 250 ? 'local edit $i' : 'stress $i';
+      final local = {for (final e in await ctx.local.readAll(userId: 'big')) e.id: e.title};
+      final server = ctx.server.storage['big']!;
+      for (var i = 0; i < stressSize; i++) {
+        final deleted = i >= 300 && i < 400;
+        expect(local['x$i'], deleted ? isNull : expected(i), reason: 'local x$i');
+        expect(deleted ? server['x$i'] == null || server['x$i']!['isDeleted'] == true : server['x$i']?['title'] == expected(i), isTrue, reason: 'server x$i');
+      }
     });
 
     testWidgets('schema migration: transform runs on stored rows',
@@ -644,6 +725,43 @@ void registerMigrationSuite({
       final all = await mainAdapter.readAll(userId: 'u1');
       expect(all.every((e) => e.priority < 200), isTrue,
           reason: 'the transform must not run a second time');
+    });
+
+    testWidgets('downgrade: an older app leaves a newer store untouched', (tester) async {
+      final before = await mainAdapter.getAllRawData();
+      final result = await migrate(mainAdapter, 'mig_main', deepChain().take(1).toList(), 1);
+      expect(result.success, isTrue, reason: 'nothing to run is not a failure');
+      expect(await mainAdapter.getStoredSchemaVersion(), 3, reason: 'never stamped back');
+      expect(await mainAdapter.getAllRawData(), before, reason: 'no step may run backwards');
+    });
+
+    testWidgets('every invalid chain fails before touching the store', (tester) async {
+      SchemaMigration step(int from, int to) => SchemaMigration(fromVersion: from, toVersion: to, operations: [ColumnOperation.add('x$to', defaultValue: 1)]);
+      // With asserts on, a backwards step cannot even be declared; without
+      // them (profile, release) the plan must refuse it.
+      SchemaMigration? backwards;
+      try {
+        backwards = step(2, 1);
+      } on AssertionError {
+        backwards = null;
+      }
+      final chains = {
+        if (backwards != null) 'backwards step': [step(0, 1), backwards, step(1, 3)],
+        'two steps start at v0': [step(0, 1), step(0, 2), step(1, 3)],
+        'overshoots the target': [step(0, 1), step(1, 5)],
+        'gap': gappedChain(),
+        'empty': <SchemaMigration>[],
+      };
+      var n = 0;
+      for (final MapEntry(key: name, value: chain) in chains.entries) {
+        final store = 'mig_bad_${n++}';
+        final adapter = await seeded(store, 20);
+        final before = await adapter.getAllRawData();
+        final result = await migrate(adapter, store, chain, 3);
+        expect(result.success, isFalse, reason: name);
+        expect(await adapter.getStoredSchemaVersion(), 0, reason: name);
+        expect(await adapter.getAllRawData(), before, reason: name);
+      }
     });
   });
 }
@@ -1197,7 +1315,7 @@ void main() {
 
   // --- Performance: incremental sync at scale (cursor-based delta) ---------
   group('Performance · incremental sync at scale (sqlite + cursor delta)', () {
-    const scaleRows = 500;
+    const scaleRows = 1000;
     const changedRows = 10;
     final ctx = SuiteContext();
 

@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'models/datum_entity.dart';
 
 /// Analytics data collected during cascade delete operations.
@@ -180,35 +178,6 @@ class CascadeAnalyticsBuilder {
   }
 }
 
-/// Result of a cascade delete operation.
-class CascadeDeleteResult<T extends DatumEntityInterface> {
-  /// Whether the cascade delete operation was successful.
-  final bool success;
-
-  /// The main entity that was attempted to be deleted.
-  final T? entity;
-
-  /// Map of entity types to lists of entities that were successfully deleted.
-  final Map<Type, List<DatumEntityInterface>> deletedEntities;
-
-  /// Map of relation names to entities that prevented deletion (for restrict behavior).
-  final Map<String, List<DatumEntityInterface>> restrictedRelations;
-
-  /// List of error messages encountered during the operation.
-  final List<String> errors;
-
-  const CascadeDeleteResult({
-    required this.success,
-    required this.entity,
-    required this.deletedEntities,
-    required this.restrictedRelations,
-    required this.errors,
-  });
-
-  /// Total number of entities deleted across all types.
-  int get totalDeleted => deletedEntities.values.fold(0, (sum, list) => sum + list.length);
-}
-
 /// Configuration for cascade delete operations.
 class CascadeOptions {
   final bool dryRun;
@@ -286,77 +255,20 @@ class CancellationToken {
   }
 }
 
-/// Fluent API builder for cascade delete operations.
-class CascadeDeleteBuilder<T extends DatumEntityInterface> {
-  final dynamic _manager;
-  final String _entityId;
-  String? _userId;
-  CascadeOptions _options;
-
-  CascadeDeleteBuilder(this._manager, this._entityId) : _options = const CascadeOptions();
-
-  /// Specify the user ID for the operation.
-  CascadeDeleteBuilder<T> forUser(String userId) {
-    _userId = userId;
-    return this;
-  }
-
-  /// Configure cascade options.
-  CascadeDeleteBuilder<T> withOptions(CascadeOptions options) {
-    _options = options;
-    return this;
-  }
-
-  /// Enable dry-run mode to preview what would be deleted.
-  CascadeDeleteBuilder<T> dryRun() {
-    _options = _options.copyWith(dryRun: true);
-    return this;
-  }
-
-  /// Set progress callback.
-  CascadeDeleteBuilder<T> withProgress(void Function(CascadeProgress) callback) {
-    _options = _options.copyWith(onProgress: callback);
-    return this;
-  }
-
-  /// Set cancellation token.
-  CascadeDeleteBuilder<T> withCancellation(CancellationToken token) {
-    _options = _options.copyWith(cancellationToken: token);
-    return this;
-  }
-
-  /// Set timeout duration.
-  CascadeDeleteBuilder<T> withTimeout(Duration timeout) {
-    _options = _options.copyWith(timeout: timeout);
-    return this;
-  }
-
-  /// Allow partial deletes when some operations fail.
-  CascadeDeleteBuilder<T> allowPartialDeletes() {
-    _options = _options.copyWith(allowPartialDeletes: true);
-    return this;
-  }
-
-  /// Execute the cascade delete operation.
-  Future<CascadeResult<T>> execute() async {
-    if (_userId == null) {
-      throw ArgumentError('User ID must be specified. Use forUser() method.');
-    }
-
-    return _manager.executeCascadeDeleteWithOptions(
-      _entityId,
-      _userId!,
-      _options,
-    );
-  }
-}
-
-/// Enhanced result types for cascade operations.
-abstract class CascadeResult<T extends DatumEntityInterface> {
+/// Outcome of a cascade delete: a [CascadeSuccess] or a [CascadeFailure].
+sealed class CascadeResult<T extends DatumEntityInterface> {
   bool get success;
   T? get entity;
-  int get totalDeleted;
   List<String> get errors;
+
+  /// Entities deleted per type; on a dry run, the ones that would be.
+  Map<Type, List<DatumEntityInterface>> get deletedEntities;
+
+  /// Per relation name, the related entities whose restrict rule blocks the delete.
+  Map<String, List<DatumEntityInterface>> get restrictedRelations;
+
+  /// Total number of entities deleted across all types.
+  int get totalDeleted => deletedEntities.values.fold(0, (sum, list) => sum + list.length);
 }
 
 /// Successful cascade delete result.
@@ -368,9 +280,9 @@ class CascadeSuccess<T extends DatumEntityInterface> extends CascadeResult<T> {
   final T entity;
 
   @override
-  final int totalDeleted;
-
   final Map<Type, List<DatumEntityInterface>> deletedEntities;
+
+  @override
   final Map<String, List<DatumEntityInterface>> restrictedRelations;
 
   /// Analytics data collected during the operation.
@@ -381,7 +293,6 @@ class CascadeSuccess<T extends DatumEntityInterface> extends CascadeResult<T> {
 
   CascadeSuccess({
     required this.entity,
-    required this.totalDeleted,
     required this.deletedEntities,
     required this.restrictedRelations,
     required this.analytics,
@@ -397,7 +308,10 @@ class CascadeFailure<T extends DatumEntityInterface> extends CascadeResult<T> {
   final T? entity;
 
   @override
-  final int totalDeleted = 0;
+  final Map<Type, List<DatumEntityInterface>> deletedEntities;
+
+  @override
+  final Map<String, List<DatumEntityInterface>> restrictedRelations;
 
   final CascadeError error;
   final List<String> _errors;
@@ -409,6 +323,8 @@ class CascadeFailure<T extends DatumEntityInterface> extends CascadeResult<T> {
     required this.entity,
     required this.error,
     List<String> errors = const [],
+    this.deletedEntities = const {},
+    this.restrictedRelations = const {},
   }) : _errors = errors;
 }
 

@@ -26,4 +26,19 @@ void main() {
     createLocal: createLocal,
     useCursorFeed: true,
   );
+
+  // The other policies under which a fleet must agree, and the other cycle
+  // order. Local priority on every device does not converge: not included.
+  for (final (policy, resolver, direction) in [
+    ('remote priority, pull first', RemotePriorityResolver<ConformanceEntity>.new, SyncDirection.pullThenPush),
+    ('remote priority, push first', RemotePriorityResolver<ConformanceEntity>.new, SyncDirection.pushThenPull),
+    ('last write wins, push first', LastWriteWinsResolver<ConformanceEntity>.new, SyncDirection.pushThenPull),
+  ]) {
+    runConvergenceFuzzTests(
+      name: 'InMemory + HTTP ($policy)',
+      createLocal: createLocal,
+      resolver: resolver,
+      direction: direction,
+    );
+  }
 }

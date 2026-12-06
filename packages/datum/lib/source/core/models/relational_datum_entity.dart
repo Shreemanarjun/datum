@@ -1,4 +1,10 @@
-import 'package:datum/datum.dart';
+import 'package:datum/source/core/models/data_source.dart';
+import 'package:datum/source/core/models/datum_entity.dart';
+import 'package:datum/source/core/models/related_source.dart';
+import 'package:datum/source/core/models/relation_schema.dart';
+import 'package:datum/source/core/models/vector_clock.dart';
+import 'package:datum/source/core/query/datum_query.dart';
+import 'package:datum/source/core/models/map_diff.dart';
 import 'package:equatable/equatable.dart';
 
 /// Defines the cascading behavior for delete operations on relationships.
@@ -32,7 +38,9 @@ sealed class Relation<T extends DatumEntityInterface> {
 
   dynamic get value;
 
-  DatumManager<T> getRelatedManager();
+  /// The manager of the related entity type, seen through its read side.
+  /// `Datum.manager<T>()` returns the same object with its full API.
+  RelatedSource<T> getRelatedManager() => RelatedSources.of<T>();
 
   /// Returns true if this relation should cascade delete operations.
   bool get shouldCascadeDelete => cascadeDeleteBehavior == CascadeDeleteBehavior.cascade;
@@ -120,11 +128,6 @@ class BelongsTo<T extends DatumEntityInterface> extends Relation<T> {
     _isLoaded = true;
     return related;
   }
-
-  @override
-  DatumManager<T> getRelatedManager() {
-    return Datum.manager<T>();
-  }
 }
 
 class HasMany<T extends DatumEntityInterface> extends Relation<T> {
@@ -180,11 +183,6 @@ class HasMany<T extends DatumEntityInterface> extends Relation<T> {
     _value = related;
     _isLoaded = true;
     return related;
-  }
-
-  @override
-  DatumManager<T> getRelatedManager() {
-    return Datum.manager<T>();
   }
 }
 
@@ -248,11 +246,6 @@ class HasOne<T extends DatumEntityInterface> extends Relation<T> {
     _isLoaded = true;
     return result;
   }
-
-  @override
-  DatumManager<T> getRelatedManager() {
-    return Datum.manager<T>();
-  }
 }
 
 class ManyToMany<T extends DatumEntityInterface> extends Relation<T> {
@@ -315,7 +308,7 @@ class ManyToMany<T extends DatumEntityInterface> extends Relation<T> {
     }
 
     // Get the manager for the pivot entity
-    final pivotManager = Datum.managerByType(pivotType);
+    final pivotManager = RelatedSources.byType(pivotType);
 
     // Query the pivot entity to find related pivot entities
     final pivotEntities = await pivotManager.query(
@@ -346,11 +339,6 @@ class ManyToMany<T extends DatumEntityInterface> extends Relation<T> {
     _value = related;
     _isLoaded = true;
     return related;
-  }
-
-  @override
-  DatumManager<T> getRelatedManager() {
-    return Datum.manager<T>();
   }
 }
 
@@ -597,8 +585,11 @@ mixin RelationalDatumEntityMixin implements Equatable, DatumEntityInterface {
 
   /// Computes the **difference** between the current entity state and an
   /// [oldVersion] of the entity.
+  ///
+  /// Defaults to a deep comparison of [toDatumMap] outputs; generated entities
+  /// override it with a field-by-field diff.
   @override
-  Map<String, dynamic>? diff(covariant DatumEntityInterface oldVersion);
+  Map<String, dynamic>? diff(covariant DatumEntityInterface oldVersion) => diffDatumMaps(toDatumMap(target: MapTarget.remote), oldVersion.toDatumMap(target: MapTarget.remote));
 
   /// Merges this entity with [other].
   @override
@@ -607,6 +598,10 @@ mixin RelationalDatumEntityMixin implements Equatable, DatumEntityInterface {
   /// Indicates whether this entity supports relationships. Always `true` for this mixin.
   @override
   bool get isRelational => true;
+
+  /// No device-only fields unless the entity names some.
+  @override
+  Set<String> get deviceOnlyFields => const {};
 
   /// A map defining all relationships for this entity.
   ///
@@ -624,8 +619,11 @@ mixin RelationalDatumEntityMixin implements Equatable, DatumEntityInterface {
 
   /// Provides the list of properties to be used by the [Equatable] mixin
   /// for value equality checks.
+  ///
+  /// Defaults to the full [toDatumMap] so every field takes part; generated
+  /// entities override it with their field list.
   @override
-  List<Object?> get props => [id, userId, modifiedAt, createdAt, version, isDeleted, vectorClock];
+  List<Object?> get props => [toDatumMap(), vectorClock];
 }
 
 /// Memoizes an entity's relations so eager loading (`withRelated`) works

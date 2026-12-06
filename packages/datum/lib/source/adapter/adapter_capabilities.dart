@@ -75,6 +75,49 @@ mixin DeltaSyncCapable<T extends DatumEntityInterface> {
   /// Returns entities modified at or after [since], honoring [userId] and
   /// [scope] the same way `readAll` does.
   Future<List<T>> readSince(DateTime since, {String? userId, DatumSyncScope? scope});
+
+  /// The remote's current time, asked before each pull, or null when it
+  /// cannot tell. When given, the next pull's watermark is taken from it
+  /// instead of this device's clock.
+  Future<DateTime?> remoteNow() async => null;
+}
+
+/// The remote adapter can refuse a write when the row has changed since the
+/// writer last saw it (compare-and-set on the row's `version`).
+///
+/// The engine calls these instead of `create`, `patch`, `update` and
+/// `delete`. The check and the write must be one atomic step on the backend
+/// (e.g. `UPDATE ... WHERE version <= :base`).
+mixin GuardedWriteCapable<T extends DatumEntityInterface> {
+  /// Creates the [entities] whose ids do not exist yet and returns the ids
+  /// that already did; those rows are left as they are.
+  Future<Set<String>> createAllIfAbsent(List<T> entities);
+
+  /// Applies [delta] (remote keys and formats; the whole row for a full
+  /// update) to row [id] only while its version is [baseVersion] or lower.
+  ///
+  /// Throws `ConflictException` and changes nothing when the row is past
+  /// that version, and `EntityNotFoundException` when it does not exist.
+  Future<void> patchIfUnchanged({required String id, required Map<String, dynamic> delta, required int baseVersion, String? userId});
+
+  /// Deletes row [id] only while its version is [baseVersion] or lower.
+  ///
+  /// Throws `ConflictException` and changes nothing when the row is past
+  /// that version, and `EntityNotFoundException` when it does not exist.
+  Future<void> deleteIfUnchanged(String id, {required int baseVersion, String? userId});
+}
+
+/// One guarded edit: [delta] for row [id], applied only while its version is
+/// [baseVersion] or lower.
+typedef GuardedPatch = ({String id, Map<String, dynamic> delta, int baseVersion, String? userId});
+
+/// The remote applies many guarded edits in one call, so a queue of edits
+/// is not one round trip each.
+mixin GuardedBatchWriteCapable<T extends DatumEntityInterface> on GuardedWriteCapable<T> {
+  /// [GuardedWriteCapable.patchIfUnchanged] for each of [patches]. Returns
+  /// the ids past their base ([refused]) and the ids with no row ([missing]);
+  /// every other edit is applied. Must be atomic: on a throw, nothing is.
+  Future<({Set<String> refused, Set<String> missing})> patchAllIfUnchanged(List<GuardedPatch> patches);
 }
 
 /// The result of one [CursorSyncCapable.readChanges] page: the changed
@@ -111,6 +154,18 @@ mixin CursorSyncCapable<T extends DatumEntityInterface> {
   Future<CursorPage<T>> readChanges(String? cursor, {String? userId, DatumSyncScope? scope});
 }
 
+/// The remote adapter hands out a full read a page at a time: a first pull
+/// of a large data set is never held as one list.
+///
+/// The engine reads pages wherever it would call `readAll`. Page by a stable
+/// key (the id): a row written while the pages are read is seen as it is
+/// now, or picked up by the next sync.
+mixin PagedReadCapable<T extends DatumEntityInterface> {
+  /// The rows after [cursor] (`null`: from the start) and the cursor of the
+  /// next page, `null` after the last. [userId] and [scope] as in `readAll`.
+  Future<({List<T> items, String? nextCursor})> readPage(String? cursor, {String? userId, DatumSyncScope? scope});
+}
+
 /// The local adapter persists an opaque **schema fingerprint** — the
 /// auto-migration fast path.
 ///
@@ -125,6 +180,17 @@ mixin SchemaFingerprintCapable {
 
   /// Stamps [fingerprint] as the reconciled declaration.
   Future<void> setStoredSchemaFingerprint(String fingerprint);
+}
+
+/// The local adapter hands out its pending queue as stored maps, so a
+/// versioned migration can rewrite queued payloads along with the rows.
+mixin PendingQueueMigrationCapable {
+  /// Every queued operation (`DatumSyncOperation.toMap`) of every user, in
+  /// queue order. No entity is decoded.
+  Future<List<Map<String, dynamic>>> getRawPendingOperations();
+
+  /// Replaces the whole queue with [operations], queued in list order.
+  Future<void> overwriteRawPendingOperations(List<Map<String, dynamic>> operations);
 }
 
 /// A SQL-backed local adapter that exposes its table and dialect, letting

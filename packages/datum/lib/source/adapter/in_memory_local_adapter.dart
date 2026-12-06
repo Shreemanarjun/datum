@@ -1,7 +1,21 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:datum/datum.dart';
+import 'package:datum/source/adapter/adapter_capabilities.dart';
+import 'package:datum/source/adapter/local_adapter.dart';
+import 'package:datum/source/adapter/rereading_watch.dart';
+import 'package:datum/source/core/errors/datum_exception.dart';
+import 'package:datum/source/core/health/datum_health.dart';
+import 'package:datum/source/core/models/migration_record.dart';
+import 'package:datum/source/core/models/datum_change_detail.dart';
+import 'package:datum/source/core/models/datum_entity.dart';
+import 'package:datum/source/core/models/datum_operation.dart';
+import 'package:datum/source/core/models/datum_pagination.dart';
+import 'package:datum/source/core/models/datum_sync_metadata.dart';
+import 'package:datum/source/core/models/datum_sync_operation.dart';
+import 'package:datum/source/core/models/datum_sync_result.dart';
+import 'package:datum/source/core/query/datum_query.dart';
+import 'package:datum/source/core/query/datum_query_matcher.dart';
 
 /// A complete, dependency-free **in-memory** [LocalAdapter] implementation.
 ///
@@ -18,7 +32,7 @@ import 'package:datum/datum.dart';
 /// ```dart
 /// final adapter = InMemoryLocalAdapter<Task>(fromMap: Task.fromMap);
 /// ```
-class InMemoryLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T> with WatchableAdapter, TransactionalAdapter, PaginatedAdapter {
+class InMemoryLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T> with WatchableAdapter, TransactionalAdapter, PaginatedAdapter, PendingQueueMigrationCapable {
   /// Creates an in-memory adapter. [fromMap] is required so [patch] and
   /// raw-data migration can rebuild entities from maps.
   InMemoryLocalAdapter({required this.fromMap, int schemaVersion = 0}) : _schemaVersion = schemaVersion;
@@ -27,7 +41,8 @@ class InMemoryLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<
   final T Function(Map<String, dynamic> map) fromMap;
 
   final Map<String, Map<String, T>> _storage = {};
-  final Map<String, List<DatumSyncOperation<T>>> _pendingOps = {};
+  // userId -> operation id -> operation, in queue order.
+  final Map<String, Map<String, DatumSyncOperation<T>>> _pendingOps = {};
   final Map<String, DatumSyncMetadata> _metadata = {};
   final Map<String, DatumSyncResult<T>> _lastSyncResults = {};
   final _changeController = StreamController<DatumChangeDetail<T>>.broadcast();
@@ -68,8 +83,7 @@ class InMemoryLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<
 
   @override
   Future<List<T>> readAll({String? userId}) async {
-    if (userId != null) return _storage[userId]?.values.map(_fresh).toList() ?? [];
-    return _storage.values.expand((m) => m.values).map(_fresh).toList();
+    return _stored(userId).map(_fresh).toList();
   }
 
   @override
@@ -98,24 +112,23 @@ class InMemoryLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<
   @override
   Future<List<String>> getAllUserIds() async => _storage.keys.toList();
 
+  Iterable<T> _stored(String? userId) => userId != null ? (_storage[userId]?.values ?? const []) : _storage.values.expand((m) => m.values);
+
   @override
   Future<List<T>> query(DatumQuery query, {String? userId}) async {
-    return DatumQueryMatcher.apply(await readAll(userId: userId), query);
+    // Filter the stored instances; copy only the matches.
+    return DatumQueryMatcher.apply(_stored(userId).toList(), query).map(_fresh).toList();
   }
 
   @override
   Future<PaginatedResult<T>> readAllPaginated(PaginationConfig config, {String? userId}) async {
-    final all = await readAll(userId: userId);
-    final totalCount = all.length;
+    // Copies only the requested page, so paging a big store stays cheap.
+    final stored = _stored(userId);
+    final totalCount = stored.length;
     final totalPages = config.pageSize == 0 ? 0 : (totalCount / config.pageSize).ceil();
     final currentPage = config.currentPage ?? 1;
-    final start = (currentPage - 1) * config.pageSize;
-    if (start >= totalCount) {
-      return PaginatedResult(items: const [], totalCount: totalCount, currentPage: currentPage, totalPages: totalPages, hasMore: false);
-    }
-    final end = (start + config.pageSize > totalCount) ? totalCount : start + config.pageSize;
     return PaginatedResult(
-      items: all.sublist(start, end),
+      items: stored.skip((currentPage - 1) * config.pageSize).take(config.pageSize).map(_fresh).toList(),
       totalCount: totalCount,
       currentPage: currentPage,
       totalPages: totalPages,
@@ -177,33 +190,17 @@ class InMemoryLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<
 
   // --- Reactive ------------------------------------------------------------
 
-  Stream<S> _watch<S>(Future<S> Function() read, {String? userId, bool includeInitialData = true}) {
-    // Stream.multi runs this setup for EVERY listener, so each one gets its
-    // own change subscription and its own initial snapshot — a broadcast
-    // controller's onListen only fires for the first listener, leaving later
-    // concurrent listeners silent until the next write.
-    return Stream<S>.multi((controller) {
-      // Attach the change subscription SYNCHRONOUSLY before the (async)
-      // initial read — a write landing between listen and the first emission
-      // must not be missed. Every emission re-reads current state, so an
-      // out-of-order initial emission is harmless (at worst a duplicate).
-      final sub = _changeController.stream.where((e) => userId == null || e.userId == userId).listen((_) async {
-        if (!controller.isClosed) controller.add(await read());
-      });
-      if (includeInitialData) {
-        unawaited(read().then((initial) {
-          if (!controller.isClosed) controller.add(initial);
-        }));
-      }
-      controller.onCancel = sub.cancel;
-    });
-  }
+  Stream<S> _watch<S>(Future<S> Function() read, {String? userId, String? entityId, bool includeInitialData = true}) => rereadingWatch(
+        _changeController.stream.where((e) => (userId == null || e.userId == userId) && (entityId == null || e.entityId == entityId)),
+        read,
+        includeInitialData: includeInitialData,
+      );
 
   @override
   Stream<List<T>>? watchAll({String? userId, bool includeInitialData = true}) => _watch(() => readAll(userId: userId), userId: userId, includeInitialData: includeInitialData);
 
   @override
-  Stream<T?>? watchById(String id, {String? userId}) => _watch(() => read(id, userId: userId), userId: userId);
+  Stream<T?>? watchById(String id, {String? userId}) => _watch(() => read(id, userId: userId), userId: userId, entityId: id);
 
   @override
   Stream<List<T>>? watchQuery(DatumQuery query, {String? userId}) => _watch(() => this.query(query, userId: userId), userId: userId);
@@ -213,7 +210,7 @@ class InMemoryLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<
 
   @override
   Stream<int>? watchCount({DatumQuery? query, String? userId}) {
-    return _watch(() async => query != null ? (await this.query(query, userId: userId)).length : (await readAll(userId: userId)).length, userId: userId);
+    return _watch(() async => query != null ? DatumQueryMatcher.apply(_stored(userId).toList(), query).length : _stored(userId).length, userId: userId);
   }
 
   @override
@@ -227,23 +224,35 @@ class InMemoryLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<
   // --- Pending operations / metadata / schema ------------------------------
 
   @override
-  Future<List<DatumSyncOperation<T>>> getPendingOperations(String userId) async => List.of(_pendingOps[userId] ?? const []);
+  Future<List<DatumSyncOperation<T>>> getPendingOperations(String userId) async => List.of(_pendingOps[userId]?.values ?? const []);
+
+  @override
+  Future<int> getPendingOperationCount(String userId) async => _pendingOps[userId]?.length ?? 0;
 
   @override
   Future<void> addPendingOperation(String userId, DatumSyncOperation<T> operation) async {
-    final ops = _pendingOps.putIfAbsent(userId, () => []);
-    final i = ops.indexWhere((o) => o.id == operation.id);
-    if (i != -1) {
-      ops[i] = operation;
-    } else {
-      ops.add(operation);
-    }
+    (_pendingOps[userId] ??= {})[operation.id] = operation;
   }
 
   @override
   Future<void> removePendingOperation(String operationId) async {
     for (final ops in _pendingOps.values) {
-      ops.removeWhere((o) => o.id == operationId);
+      if (ops.remove(operationId) != null) return;
+    }
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> getRawPendingOperations() async => [
+        for (final ops in _pendingOps.values)
+          for (final op in ops.values) op.toMap(),
+      ];
+
+  @override
+  Future<void> overwriteRawPendingOperations(List<Map<String, dynamic>> operations) async {
+    _pendingOps.clear();
+    for (final raw in operations) {
+      final op = DatumSyncOperation<T>.fromMap(raw, fromMap);
+      (_pendingOps[op.userId] ??= {})[op.id] = op;
     }
   }
 
@@ -259,10 +268,18 @@ class InMemoryLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<
   @override
   Future<void> setStoredSchemaVersion(int version) async => _schemaVersion = version;
 
+  final List<MigrationRecord> _migrationHistory = [];
+
+  @override
+  Future<List<MigrationRecord>> getMigrationHistory() async => List.unmodifiable(_migrationHistory);
+
+  @override
+  Future<void> recordMigration(MigrationRecord record) async => _migrationHistory.add(record);
+
   @override
   Future<List<Map<String, dynamic>>> getAllRawData({String? userId}) async {
-    final items = await readAll(userId: userId);
-    return items.map((e) => e.toDatumMap()).toList();
+    // Not through fromMap: a migration reads rows the new decoder cannot.
+    return _stored(userId).map((e) => e.toDatumMap()).toList();
   }
 
   @override

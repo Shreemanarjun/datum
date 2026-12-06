@@ -3,8 +3,9 @@ import 'package:mocktail/mocktail.dart';
 import 'package:datum/datum.dart';
 import '../mocks/mock_connectivity_checker.dart';
 import '../mocks/test_entity.dart';
+import '../mocks/forward_bulk_writes.dart';
 
-class MockedLocalAdapter<T extends DatumEntityInterface> extends Mock implements LocalAdapter<T> {}
+class MockedLocalAdapter<T extends DatumEntityInterface> extends Mock with ForwardBulkWrites<T> implements LocalAdapter<T> {}
 
 class MockedRemoteAdapter<T extends DatumEntityInterface> extends Mock implements RemoteAdapter<T> {}
 
@@ -261,10 +262,10 @@ void main() {
         createdAt: baseTime,
         version: 1,
       );
+      // Same version, different content: both devices edited it.
       final remoteEntity = localEntity.copyWith(
         name: 'Remote Version',
         modifiedAt: baseTime.add(const Duration(seconds: 10)),
-        version: 2,
       );
 
       // Setup conflict scenario
@@ -687,7 +688,7 @@ void main() {
       verify(() => localAdapter.getPendingOperations('user1')).called(1);
     });
 
-    test('updateAndSync performs a push and then a synchronize', () async {
+    test('pushAndSync of an existing row patches it and then synchronizes', () async {
       // Arrange
       final initialEntity = TestEntity.create('e1', 'user1', 'Initial State');
       final updatedEntity = initialEntity.copyWith(name: 'Updated State');
@@ -699,7 +700,7 @@ void main() {
       when(() => localAdapter.patch(id: 'e1', delta: any(named: 'delta'), userId: 'user1')).thenAnswer((_) async => updatedEntity);
 
       // Act
-      final (savedItem, syncResult) = await manager.updateAndSync(
+      final (savedItem, syncResult) = await manager.pushAndSync(
         item: updatedEntity,
         userId: 'user1',
       );

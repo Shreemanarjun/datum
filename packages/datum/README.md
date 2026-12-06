@@ -4,7 +4,7 @@
 
 # 🧠 **Datum** — Offline-First Data Synchronization for Dart & Flutter
 
-<a href="https://pub.dev/packages/datum"><img src="https://img.shields.io/pub/v/datum.svg" alt="Pub"></a> <a href="https://github.com/shreemanarjun/datum/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License"></a> <img src="https://img.shields.io/badge/coverage-100%25-brightgreen" alt="Code Coverage"> <img src="https://img.shields.io/badge/tests-2200%2B-brightgreen" alt="Tests"> <img src="https://img.shields.io/badge/version-1.1.0-blue" alt="Version">
+<a href="https://pub.dev/packages/datum"><img src="https://img.shields.io/pub/v/datum.svg" alt="Pub"></a> <a href="https://github.com/shreemanarjun/datum/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License"></a> <img src="https://img.shields.io/badge/coverage-100%25-brightgreen" alt="Code Coverage"> <img src="https://img.shields.io/badge/tests-2100%2B-brightgreen" alt="Tests"> <img src="https://img.shields.io/badge/version-2.0.0-blue" alt="Version">
 
 > **Your backend, your database — one type-safe sync engine.**
 >
@@ -53,7 +53,7 @@ in-memory locally; Supabase, Firebase, or any REST API remotely. MIT licensed.
 
 ```yaml
 dependencies:
-  datum: ^1.1.0
+  datum: ^2.0.0
 ```
 
 ### 2. Define an entity
@@ -416,7 +416,7 @@ after them and never touches the stored schema version. Full guide:
 | Package | What it is |
 |---|---|
 | [`datum`](https://pub.dev/packages/datum) | The engine + in-memory adapter (this package) |
-| [`datum_sqlite`](https://pub.dev/packages/datum_sqlite) | SQLite local adapter — real tables, SQL query pushdown, transactions, DDL migrations |
+| [`datum_sqlite`](https://pub.dev/packages/datum_sqlite) | SQLite local adapter — real tables, SQL query pushdown, transactions, DDL migrations, optional worker isolate |
 | [`datum_hive`](https://pub.dev/packages/datum_hive) | Hive CE local adapter for Flutter |
 | [`datum_test`](https://pub.dev/packages/datum_test) | Conformance kit + local sync server + reference HTTP adapters |
 | [`datum_generator`](https://pub.dev/packages/datum_generator) | Code generation for entity boilerplate |
@@ -476,17 +476,21 @@ Full guide: [Testing Your Sync Stack](https://datum.shreeman.dev/guides/testing)
 
 ## ⚡ Performance
 
-Measured, not promised — by the micro-benchmark suite (`benchmark/` on the
-Dart VM) and an end-to-end integration suite that runs both SQLite and Hive
-against a real HTTP sync server on an iOS simulator (debug build):
+**2.0.0 against 1.1.0** (AOT, median of 10 runs, [details](benchmark/README.md)):
 
-| What | Result |
-|---|---|
-| Idle sync cycle | **~1–2 ms**, O(1) requests — flat at any dataset size |
-| Cursor delta pull (10 changed of 500) | only the change feed is transferred, never the full table |
-| SQL migration, 3 steps × 1,000 rows | **~5 µs/row** (set-based DDL) vs ~24 µs/row map path |
-| Collaborative-text keystroke | ~26 µs (VM micro-benchmark) |
-| Incremental dataset-hash update | ~17 µs — full rescans eliminated |
+| What | 1.1.0 | 2.0.0 | Gain |
+|---|---:|---:|---:|
+| `push` ×500 | 31.3 ms | 4.3 ms | 86% faster |
+| `watchAll` during a 500-write burst | 354 ms | 2.5 ms | 99% faster |
+| Sync after 1 write, 5,000-row store | 36.0 ms | 0.04 ms | ~100% faster |
+| Pull 2,000 remote rows | 68.3 ms | 35.4 ms | 48% faster |
+| SQLite `createAll` 3,000 | 1,011 ms | 27 ms | 97% faster |
+
+The first sync of a 20,000-row store never holds the UI isolate for a frame
+(16 ms), on any store. Past that a SQLite commit can wait longer for the
+disk: `IsolatedSqliteLocalAdapter` moves the database to a worker isolate,
+and a remote with `PagedReadCapable` is pulled a page at a time
+([numbers](benchmark/README.md)).
 
 Tuning knobs, delta sync, cursors, and hash caching:
 [Incremental Sync](https://datum.shreeman.dev/guides/performance/incremental_sync) ·
@@ -500,7 +504,7 @@ Tuning knobs, delta sync, cursors, and hash caching:
 |---|---|---|
 | **Hosted sync service** | PowerSync, Ditto, Realm/Atlas Device Sync | Datum is a **pure client library** — no service to run or pay for; your backend stays exactly as it is |
 | **Backend-bundled offline cache** | Firebase/Firestore offline persistence | Datum is **backend-agnostic** — the same app code syncs against Supabase, Firebase, or any REST API via adapters |
-| **Roll your own** | timestamps + `ConnectivityPlus` + hope | Datum is that engine, already built — 100% test line coverage, wire-level integration suites, fuzz-verified convergence |
+| **Roll your own** | timestamps + `ConnectivityPlus` + hope | Datum is that engine, already built — every line of the engine run by its tests and the conformance kit, wire-level integration suites, fuzz-verified convergence |
 
 The honest flip side: a hosted service can give you server-enforced partial
 replication and dashboards out of the box; a backend-bundled cache is nearly
@@ -515,7 +519,7 @@ lock-in** — you bring the backend, it brings the engine.
 - **Data & queries** — [Querying](https://datum.shreeman.dev/guides/querying) · [Relationships](https://datum.shreeman.dev/guides/relationships) · [Cascading Delete](https://datum.shreeman.dev/guides/cascading_delete)
 - **Sync** — [Sync Patterns](https://datum.shreeman.dev/guides/sync_patterns) · [Advanced Sync](https://datum.shreeman.dev/guides/advanced_sync) · [Incremental Sync](https://datum.shreeman.dev/guides/performance/incremental_sync) · [Collaborative Editing](https://datum.shreeman.dev/guides/collaborative_editing)
 - **Quality** — [Schema Migrations](https://datum.shreeman.dev/guides/migrations) · [Testing Your Sync Stack](https://datum.shreeman.dev/guides/testing) · [Troubleshooting](https://datum.shreeman.dev/troubleshooting)
-- **Example app** — a full Flutter app (Riverpod, multi-adapter, observers) lives in [`example/`](example/), including an [integration + benchmark suite](example/integration_test/) you can run on a simulator.
+- **Example app** — a full Flutter app (signals, multi-adapter, observers) lives in [`example/`](example/), including an [integration + benchmark suite](example/integration_test/) you can run on a simulator.
 
 ---
 

@@ -19,7 +19,13 @@ class QueueManager<T extends DatumEntityInterface> {
   QueueManager({required this.localAdapter, required this.logger});
 
   /// Adds a new synchronization [operation] to the queue for its user.
+  /// Changes with every write to the queue, so a reader can tell whether
+  /// what it loaded is still current.
+  int get revision => _revision;
+  int _revision = 0;
+
   Future<void> enqueue(DatumSyncOperation<T> operation) async {
+    _revision++;
     await localAdapter.addPendingOperation(operation.userId, operation);
   }
 
@@ -27,7 +33,17 @@ class QueueManager<T extends DatumEntityInterface> {
   ///
   /// This is typically called after an operation has been successfully synced.
   Future<void> dequeue(String operationId) async {
+    _revision++;
+    _removed++;
     await localAdapter.removePendingOperation(operationId);
+  }
+
+  /// Removes the operations [operationIds] from the queue in one write.
+  Future<void> dequeueAll(List<String> operationIds) async {
+    if (operationIds.isEmpty) return;
+    _revision++;
+    _removed += operationIds.length;
+    await localAdapter.removePendingOperations(operationIds);
   }
 
   /// Updates an existing synchronization [operation] in the queue.
@@ -36,9 +52,18 @@ class QueueManager<T extends DatumEntityInterface> {
   /// operation. The underlying [LocalAdapter.addPendingOperation] is expected
   /// to handle replacement if an operation with the same ID already exists.
   Future<void> update(DatumSyncOperation<T> operation) async {
-    // This assumes addPendingOperation handles replacement if the op exists
+    _revision++;
     await localAdapter.addPendingOperation(operation.userId, operation);
   }
+
+  /// Operations removed so far: tells a reader of the queue by pages how
+  /// many of the ones it read are still queued.
+  int get removed => _removed;
+  int _removed = 0;
+
+  /// The queued operations of [userId] after the first [offset]; see
+  /// [LocalAdapter.getPendingOperationsPage].
+  Future<List<DatumSyncOperation<T>>> getPendingPage(String userId, {required int limit, int offset = 0}) => localAdapter.getPendingOperationsPage(userId, limit: limit, offset: offset);
 
   /// Retrieves a list of all pending synchronization operations for a given [userId].
   Future<List<DatumSyncOperation<T>>> getPending(String userId) async {
@@ -47,8 +72,7 @@ class QueueManager<T extends DatumEntityInterface> {
 
   /// Returns the number of pending synchronization operations for a given [userId].
   Future<int> getPendingCount(String userId) async {
-    final pending = await getPending(userId);
-    return pending.length;
+    return localAdapter.getPendingOperationCount(userId);
   }
 
   /// Clears all data for a specific [userId], including pending operations.
@@ -56,6 +80,7 @@ class QueueManager<T extends DatumEntityInterface> {
   /// This is a destructive action and should be used with care, for example,
   /// when a user logs out and their local data should be wiped.
   Future<void> clear(String userId) async {
+    _revision++;
     await localAdapter.clearUserData(userId);
   }
 

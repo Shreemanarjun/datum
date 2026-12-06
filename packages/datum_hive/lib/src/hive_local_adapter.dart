@@ -1,14 +1,15 @@
 // ignore_for_file: public_member_api_docs, sort_constructors_first
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:datum/datum.dart';
-import 'package:hive_ce_flutter/hive_flutter.dart';
+import 'package:hive_ce/hive_ce.dart';
 import 'package:meta/meta.dart';
 
 import 'hive_box_keys.dart';
 
-class HiveLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T> with SchemaFingerprintCapable {
+class HiveLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T> with SchemaFingerprintCapable, PendingQueueMigrationCapable {
   /// The name of the Hive box where entities of type `T` will be stored.
   final String entityBoxName;
 
@@ -19,9 +20,10 @@ class HiveLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T> w
   @protected
   late final Box<Map<dynamic, dynamic>> entityBox;
 
-  /// The Hive box for storing pending sync operations (`List<Map<String, dynamic>>`).
+  /// Pending sync operations keyed by operation id, each stored as
+  /// `{...op.toMap(), '_owner': userId, '_seq': int}`.
   @protected
-  late final Box<List<dynamic>> pendingOpsBox;
+  late final Box<Map<dynamic, dynamic>> pendingOpsBox;
 
   /// The Hive box for storing metadata (`Map<String, dynamic>`).
   @protected
@@ -34,10 +36,17 @@ class HiveLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T> w
     this.schemaVersion = 0,
   });
 
+  bool _initialized = false;
+
+  /// Opens the boxes. Idempotent: [DatumManager.initialize] initializes its
+  /// adapter even when the caller already did.
   @override
   Future<void> initialize() async {
+    if (_initialized) return;
+    _initialized = true;
     entityBox = await Hive.openBox<Map<dynamic, dynamic>>(entityBoxName);
-    pendingOpsBox = await Hive.openBox<List<dynamic>>('${entityBoxName}_pending_ops');
+    pendingOpsBox = await Hive.openBox<Map<dynamic, dynamic>>('${entityBoxName}_pending_queue');
+    await _migrateLegacyPendingOps();
     metadataBox = await Hive.openBox<Map<dynamic, dynamic>>('${entityBoxName}_metadata');
     await _migrateLegacyKeys();
   }
@@ -51,8 +60,8 @@ class HiveLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T> w
     for (final key in entityBox.keys) {
       final value = entityBox.get(key);
       if (value == null) continue;
-      final userId = value['userId'] as String? ?? '';
-      final id = value['id'] as String? ?? key.toString();
+      final entity = fromMap(normalizeHiveMap(value));
+      final (userId, id) = (entity.userId, entity.id);
       final expected = hiveBoxKey(userId, id);
       if (key != expected) {
         rekeyed[expected] = value;
@@ -77,7 +86,7 @@ class HiveLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T> w
   Stream<DatumChangeDetail<T>>? changeStream() {
     return entityBox.watch().map((event) {
       final entityMap = event.value;
-      final entity = entityMap != null ? fromMap(_normalizeMap(entityMap)) : null;
+      final entity = entityMap != null ? fromMap(normalizeHiveMap(entityMap)) : null;
       // The composite key carries (userId, id) even for delete events,
       // where the value is already gone.
       final decoded = decodeHiveBoxKey(event.key as String);
@@ -100,19 +109,21 @@ class HiveLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T> w
   Future<T?> read(String id, {String? userId}) async {
     if (userId != null) {
       final entityMap = entityBox.get(hiveBoxKey(userId, id));
-      return entityMap == null ? null : fromMap(_normalizeMap(entityMap));
+      return entityMap == null ? null : fromMap(normalizeHiveMap(entityMap));
     }
     // Unscoped read: any user's row with this entity id.
     for (final map in entityBox.values) {
-      if (map['id'] == id) return fromMap(_normalizeMap(map));
+      if (map['id'] == id) return fromMap(normalizeHiveMap(map));
     }
     return null;
   }
 
   @override
   Future<List<T>> readAll({String? userId}) async {
-    final maps = (entityBox.values).where((map) => userId == null || map['userId'] == userId);
-    return maps.map((map) => fromMap(_normalizeMap(map))).toList();
+    // ponytail: parses every row to read its owner (map key names vary, e.g.
+    // generated entities store `user_id`); index by box-key prefix if huge.
+    final all = await EventLoopBudget().mapAll(entityBox.values.toList(), (map) => fromMap(normalizeHiveMap(map)));
+    return [for (final e in all) if (userId == null || e.userId == userId) e];
   }
 
   @override
@@ -138,7 +149,7 @@ class HiveLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T> w
     if (existing == null) {
       throw EntityNotFoundException(message: 'Entity with id $id not found for patch.');
     }
-    final json = _normalizeMap(existing)..addAll(delta);
+    final json = normalizeHiveMap(existing)..addAll(delta);
     final patchedItem = fromMap(json);
     await update(patchedItem);
     return patchedItem;
@@ -171,64 +182,95 @@ class HiveLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T> w
     // user — deleteAll takes keys.
     final keysToDelete = [
       for (final key in entityBox.keys)
-        if (entityBox.get(key)?['userId'] == userId) key,
+        if (_ownerOf(entityBox.get(key)) == userId) key,
     ];
     await Future.wait([
       entityBox.deleteAll(keysToDelete),
-      pendingOpsBox.delete(userId),
+      pendingOpsBox.deleteAll([for (final row in pendingOpsBox.values) if (row[_ownerKey] == userId) row['id']]),
       metadataBox.delete(userId),
       metadataBox.delete('last_sync_result_$userId'),
     ]);
   }
 
+  static const _ownerKey = '_owner';
+  static const _seqKey = '_seq';
+  int _lastSeq = 0;
+
+  /// Queue position: wall-clock micros (so order survives restarts), bumped
+  /// on ties so it is strictly increasing within this instance.
+  int _nextSeq() => _lastSeq = max(_lastSeq + 1, DateTime.now().microsecondsSinceEpoch);
+
+  /// Moves ops from the legacy per-user list box `<box>_pending_ops`, in
+  /// order, into the keyed queue and drops that box.
+  Future<void> _migrateLegacyPendingOps() async {
+    final legacyName = '${entityBoxName}_pending_ops';
+    if (!await Hive.boxExists(legacyName)) return;
+    final legacy = await Hive.openBox<List<dynamic>>(legacyName);
+    final moved = <dynamic, Map<dynamic, dynamic>>{
+      for (final userId in legacy.keys)
+        for (final raw in legacy.get(userId) ?? const [])
+          (raw as Map)['id']: {...raw, _ownerKey: userId, _seqKey: _nextSeq()},
+    };
+    if (moved.isNotEmpty) await pendingOpsBox.putAll(moved);
+    await legacy.deleteFromDisk();
+  }
+
   @override
   Future<void> addPendingOperation(String userId, DatumSyncOperation<T> operation) async {
-    final opsList = (pendingOpsBox.get(userId) ?? []).cast<Map<dynamic, dynamic>>().toList();
-    final existingIndex = opsList.indexWhere((map) => map['id'] == operation.id);
-
-    if (existingIndex != -1) {
-      opsList[existingIndex] = operation.toMap();
-    } else {
-      opsList.add(operation.toMap());
-    }
-    await pendingOpsBox.put(userId, opsList);
+    // A re-queued op (e.g. a retry) keeps its original position.
+    final existing = pendingOpsBox.get(operation.id);
+    await pendingOpsBox.put(operation.id, {
+      ...operation.toMap(),
+      _ownerKey: userId,
+      _seqKey: existing?[_seqKey] ?? _nextSeq(),
+    });
   }
+
+  @override
+  Future<int> getPendingOperationCount(String userId) async => (pendingOpsBox.values).where((row) => row[_ownerKey] == userId).length;
 
   @override
   Future<List<DatumSyncOperation<T>>> getPendingOperations(String userId) async {
-    final opsList = pendingOpsBox.get(userId);
-    if (opsList == null) return [];
-    return opsList.cast<Map<dynamic, dynamic>>().map((raw) {
-      return DatumSyncOperation.fromMap(_normalizeMap(raw), fromMap);
-    }).toList();
+    // Filtered with pauses and sorted on plain ints: a long queue never holds a frame.
+    final budget = EventLoopBudget();
+    final owned = <(int, Map<dynamic, dynamic>)>[];
+    for (final row in pendingOpsBox.values) {
+      if (row[_ownerKey] == userId) owned.add((row[_seqKey] as int, row));
+      if (budget.due) await budget.pause();
+    }
+    owned.sort((a, b) => a.$1.compareTo(b.$1));
+    return budget.mapAll(owned, (entry) => DatumSyncOperation.fromMap(normalizeHiveMap(entry.$2), fromMap));
   }
 
   @override
-  Future<void> removePendingOperation(String operationId) async {
-    for (final userId in pendingOpsBox.keys) {
-      final ops = (pendingOpsBox.get(userId))?.toList();
-      if (ops == null) continue;
+  Future<void> removePendingOperation(String operationId) => pendingOpsBox.delete(operationId);
 
-      final initialLength = ops.length;
-      ops.removeWhere((op) => (op as Map)['id'] == operationId);
+  @override
+  Future<void> removePendingOperations(List<String> operationIds) => pendingOpsBox.deleteAll(operationIds);
 
-      if (ops.length < initialLength) {
-        await pendingOpsBox.put(userId, ops);
-        // Assuming operation IDs are unique across users, we can break.
-        break;
-      }
-    }
+  @override
+  Future<List<Map<String, dynamic>>> getRawPendingOperations() async {
+    final rows = pendingOpsBox.values.toList()..sort((a, b) => (a[_seqKey] as int).compareTo(b[_seqKey] as int));
+    return [for (final row in rows) normalizeHiveMap(row)..remove(_ownerKey)..remove(_seqKey)];
+  }
+
+  @override
+  Future<void> overwriteRawPendingOperations(List<Map<String, dynamic>> operations) async {
+    final rows = {for (final op in operations) op['id']: {...op, _ownerKey: op['userId'], _seqKey: _nextSeq()}};
+    // Written before the stale ones go: a crash in between loses nothing.
+    await pendingOpsBox.putAll(rows);
+    await pendingOpsBox.deleteAll([for (final key in pendingOpsBox.keys) if (!rows.containsKey(key)) key]);
   }
 
   @override
   Future<List<String>> getAllUserIds() async {
-    return (entityBox.values).map((map) => map['userId'] as String).toSet().toList();
+    return (entityBox.values).map(_ownerOf).nonNulls.toSet().toList();
   }
 
   @override
   Future<List<Map<String, dynamic>>> getAllRawData({String? userId}) async {
-    final maps = (entityBox.values).where((map) => userId == null || map['userId'] == userId);
-    return maps.map(_normalizeMap).toList();
+    final maps = (entityBox.values).where((map) => userId == null || _ownerOf(map) == userId);
+    return maps.map(normalizeHiveMap).toList();
   }
 
   @override
@@ -244,8 +286,8 @@ class HiveLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T> w
     // know about yet — a round-trip would silently drop them.
     final newEntities = <String, Map<dynamic, dynamic>>{};
     for (final rawItem in data) {
-      final id = rawItem['id'] as String? ?? fromMap(rawItem).id;
-      final owner = rawItem['userId'] as String? ?? fromMap(rawItem).userId;
+      final entity = fromMap(rawItem);
+      final (owner, id) = (entity.userId, entity.id);
       newEntities[hiveBoxKey(owner, id)] = Map<String, dynamic>.from(rawItem);
     }
     await entityBox.putAll(newEntities);
@@ -268,6 +310,24 @@ class HiveLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T> w
     await metadataBox.put(schemaVersionKey, {'version': version});
   }
 
+  /// Reserved metadata-box key persisting the migration history.
+  static const String migrationHistoryKey = '__datum_migrations__';
+
+  @override
+  Future<List<MigrationRecord>> getMigrationHistory() async {
+    final stored = metadataBox.get(migrationHistoryKey);
+    final rows = stored?['records'] as List? ?? const [];
+    return [for (final row in rows) MigrationRecord.fromMap(normalizeHiveMap(row as Map))];
+  }
+
+  @override
+  Future<void> recordMigration(MigrationRecord record) async {
+    final history = await getMigrationHistory();
+    await metadataBox.put(migrationHistoryKey, {
+      'records': [for (final r in [...history, record]) r.toMap()],
+    });
+  }
+
   /// Reserved metadata-box key persisting the auto-migration fingerprint.
   static const String schemaFingerprintKey = '__datum_schema_fingerprint__';
 
@@ -286,7 +346,7 @@ class HiveLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T> w
   Future<DatumSyncMetadata?> getSyncMetadata(String userId) async {
     final map = metadataBox.get(userId);
     if (map == null) return null;
-    return DatumSyncMetadata.fromMap(_normalizeMap(map));
+    return DatumSyncMetadata.fromMap(normalizeHiveMap(map));
   }
 
   @override
@@ -298,7 +358,7 @@ class HiveLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T> w
   Future<DatumSyncResult<T>?> getLastSyncResult(String userId) async {
     final map = metadataBox.get('last_sync_result_$userId');
     if (map == null) return null;
-    return DatumSyncResult.fromMap(_normalizeMap(map));
+    return DatumSyncResult.fromMap(normalizeHiveMap(map));
   }
 
   @override
@@ -329,21 +389,9 @@ class HiveLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T> w
     return entityBox.isOpen && pendingOpsBox.isOpen && metadataBox.isOpen ? AdapterHealthStatus.healthy : AdapterHealthStatus.unhealthy;
   }
 
-  // Helper to convert Map<dynamic, dynamic> from Hive to Map<String, dynamic>
-  Map<String, dynamic> _normalizeMap(Map<dynamic, dynamic> maybeMap) {
-    return Map.fromEntries(
-      maybeMap.entries.map((entry) {
-        final key = entry.key.toString();
-        final value = entry.value;
-        if (value is Map) {
-          return MapEntry(key, _normalizeMap(value));
-        } else if (value is List) {
-          return MapEntry(key, value.map((item) => item is Map ? _normalizeMap(item) : item).toList());
-        }
-        return MapEntry(key, value);
-      }),
-    );
-  }
+  /// The owning user of a stored row, read through [fromMap] so it works
+  /// whatever key the entity uses (`userId`, `user_id`, …).
+  String? _ownerOf(Map<dynamic, dynamic>? map) => map == null ? null : fromMap(normalizeHiveMap(map)).userId;
 
   // --- Unimplemented Reactive/Paginated Methods ---
   // These can be implemented by extending this class if needed.
@@ -389,41 +437,15 @@ class HiveLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T> w
   }
 
   @override
-  Stream<List<T>>? watchAll({String? userId, bool includeInitialData = true}) {
-    // Stream.multi: every listener gets its own box subscription AND its own
-    // initial snapshot. The previous implementation emitted nothing until
-    // the next box event, so screens watching an already-populated box
-    // rendered empty forever.
-    return Stream<List<T>>.multi((controller) {
-      final sub = entityBox.watch().listen((_) async {
-        if (!controller.isClosed) controller.add(await readAll(userId: userId));
-      });
-      if (includeInitialData) {
-        unawaited(
-          readAll(userId: userId).then((initial) {
-            if (!controller.isClosed) controller.add(initial);
-          }),
-        );
-      }
-      controller.onCancel = sub.cancel;
-    });
-  }
+  Stream<List<T>>? watchAll({String? userId, bool includeInitialData = true}) => rereadingWatch(
+        entityBox.watch().where((e) => userId == null || decodeHiveBoxKey(e.key as String)?.userId == userId),
+        () => readAll(userId: userId),
+        includeInitialData: includeInitialData,
+      );
 
   @override
-  Stream<T?>? watchById(String id, {String? userId}) {
-    return Stream<T?>.multi((controller) {
-      final sub = entityBox.watch().listen((event) async {
-        final decoded = decodeHiveBoxKey(event.key as String);
-        final changedId = decoded?.id ?? event.key as String;
-        if (changedId != id) return;
-        if (!controller.isClosed) controller.add(await read(id, userId: userId));
-      });
-      unawaited(
-        read(id, userId: userId).then((initial) {
-          if (!controller.isClosed) controller.add(initial);
-        }),
+  Stream<T?>? watchById(String id, {String? userId}) => rereadingWatch(
+        entityBox.watch().where((e) => (decodeHiveBoxKey(e.key as String)?.id ?? e.key) == id),
+        () => read(id, userId: userId),
       );
-      controller.onCancel = sub.cancel;
-    });
-  }
 }

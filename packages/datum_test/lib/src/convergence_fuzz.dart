@@ -34,6 +34,7 @@ typedef _VisibleRow = ({String name, int value, bool isDeleted});
 ///       InMemoryLocalAdapter(fromMap: ConformanceEntity.fromMap)..initialize(),
 /// );
 /// ```
+// Scenarios: sync.fuzz (packages/datum/doc/SYNC_SCENARIOS.md)
 void runConvergenceFuzzTests({
   required String name,
   required Future<LocalAdapter<ConformanceEntity>> Function() createLocal,
@@ -42,6 +43,8 @@ void runConvergenceFuzzTests({
   int seed = 42,
   int opsPerRound = 4,
   bool useCursorFeed = false,
+  DatumConflictResolver<ConformanceEntity> Function() resolver = LastWriteWinsResolver<ConformanceEntity>.new,
+  SyncDirection direction = SyncDirection.pullThenPush,
 }) {
   group('$name convergence fuzz', () {
     for (final scenarioSeed in [seed, seed + 1_000_003, seed + 2_000_003]) {
@@ -55,6 +58,8 @@ void runConvergenceFuzzTests({
             opsPerRound: opsPerRound,
             seed: scenarioSeed,
             useCursorFeed: useCursorFeed,
+            resolver: resolver,
+            direction: direction,
           );
           await scenario.run();
         },
@@ -87,7 +92,13 @@ class _ConvergenceScenario {
     required this.opsPerRound,
     required this.seed,
     required this.useCursorFeed,
+    required this.resolver,
+    required this.direction,
   }) : random = math.Random(seed);
+
+  /// Every device's conflict policy and sync direction.
+  final DatumConflictResolver<ConformanceEntity> Function() resolver;
+  final SyncDirection direction;
 
   /// Pull mode: cursor feed (incremental) vs full pulls. See [_bootDevice].
   final bool useCursorFeed;
@@ -195,7 +206,8 @@ class _ConvergenceScenario {
         enableLogging: false,
         enableDeltaSync: useCursorFeed,
         deleteBehavior: DeleteBehavior.softDelete,
-        defaultConflictResolver: LastWriteWinsResolver<ConformanceEntity>(),
+        defaultConflictResolver: resolver(),
+        defaultSyncDirection: direction,
       ),
     );
     await manager.initialize();
@@ -280,22 +292,27 @@ class _ConvergenceScenario {
   Future<Map<String, _VisibleRow>> _deviceState(_Device device) async {
     final all = await device.local.readAll(userId: userId);
     await _assertNoDuplicates(device, 'final state');
+    // App-visible state: a tombstone and a row the device never stored are
+    // the same thing (devices skip tombstones of rows they never had).
     return {
       for (final e in all)
-        e.id: (name: e.name, value: e.value, isDeleted: e.isDeleted),
+        if (!e.isDeleted)
+          e.id: (name: e.name, value: e.value, isDeleted: false),
     };
   }
 
   Map<String, _VisibleRow> _serverState(LocalSyncServer server) {
     final rows =
         server.storage[userId] ?? const <String, Map<String, dynamic>>{};
-    return rows.map(
-      (id, raw) => MapEntry(id, (
-        name: raw['name'] as String? ?? '',
-        value: (raw['value'] as num?)?.toInt() ?? 0,
-        isDeleted: raw['isDeleted'] as bool? ?? false,
-      )),
-    );
+    return {
+      for (final MapEntry(key: id, value: raw) in rows.entries)
+        if (raw['isDeleted'] != true)
+          id: (
+            name: raw['name'] as String? ?? '',
+            value: (raw['value'] as num?)?.toInt() ?? 0,
+            isDeleted: false,
+          ),
+    };
   }
 
   Future<void> _assertNoDuplicates(_Device device, String when) async {

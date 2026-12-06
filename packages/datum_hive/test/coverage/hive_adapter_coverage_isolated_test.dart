@@ -2,8 +2,8 @@ import 'dart:io';
 
 import 'package:datum/datum.dart';
 import 'package:datum_hive/datum_hive.dart';
-import 'package:flutter_test/flutter_test.dart';
-import 'package:hive_ce_flutter/hive_flutter.dart';
+import 'package:test/test.dart';
+import 'package:hive_ce/hive_ce.dart';
 import '../support/task.dart';
 
 Task _task(String id, {String user = 'u1', int priority = 1, String? title}) => Task(
@@ -45,7 +45,6 @@ Future<void> _waitUntil(bool Function() condition) async {
 }
 
 void main() {
-  TestWidgetsFlutterBinding.ensureInitialized();
 
   late Directory dir;
   late IsolatedHiveLocalAdapter<Task> adapter;
@@ -239,6 +238,21 @@ void main() {
 
       expect((await adapter.getPendingOperations('u1')).map((o) => o.id), ['op1']);
       expect(await adapter.getPendingOperations('u2'), isEmpty);
+    });
+
+    test('the raw queue lists every user\'s operations in queue order, and an overwrite replaces it in list order', () async {
+      await adapter.addPendingOperation('u1', _op('op1'));
+      await adapter.addPendingOperation('u2', _op('op2', user: 'u2', delta: {'title': 'x'}));
+      await adapter.addPendingOperation('u1', _op('op3'));
+
+      final raw = await adapter.getRawPendingOperations();
+      expect(raw.map((op) => op['id']), ['op1', 'op2', 'op3']);
+      expect(raw.first, _op('op1').toMap(), reason: 'the stored map, without the adapter\'s own keys');
+
+      await adapter.overwriteRawPendingOperations([raw[2], raw[1]]);
+      expect((await adapter.getRawPendingOperations()).map((op) => op['id']), ['op3', 'op2']);
+      expect((await adapter.getPendingOperations('u1')).map((op) => op.id), ['op3']);
+      expect((await adapter.getPendingOperations('u2')).single.delta, {'title': 'x'});
     });
 
     test('removePendingOperation is a no-op for an unknown operation id', () async {

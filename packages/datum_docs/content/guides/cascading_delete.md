@@ -44,14 +44,16 @@ if (result.success) {
 }
 ```
 
-### Fluent API Builder
+### Options
+
+`CascadeOptions` adds a dry run, progress, cancellation, a timeout and partial deletes to the same call:
 
 ```dart
-// Use the fluent API for more control
-final result = await manager
-    .deleteCascade('task-123')
-    .forUser(userId)
-    .execute();
+final result = await manager.cascadeDelete(
+  id: 'task-123',
+  userId: userId,
+  options: const CascadeOptions(timeout: Duration(minutes: 2), allowPartialDeletes: true),
+);
 ```
 
 ## Advanced Features
@@ -62,20 +64,19 @@ Preview what would be deleted without actually performing the deletion:
 
 ```dart
 // Preview the deletion
-final preview = await manager
-    .deleteCascade('task-123')
-    .forUser(userId)
-    .dryRun()
-    .execute();
+final preview = await manager.cascadeDelete(
+  id: 'task-123',
+  userId: userId,
+  options: const CascadeOptions(dryRun: true),
+);
 
 if (preview.success) {
   print('Would delete ${preview.totalDeleted} entities:');
-  final success = preview as CascadeSuccess<Task>;
-  success.deletedEntities.forEach((type, entities) {
+  preview.deletedEntities.forEach((type, entities) {
     print('- ${entities.length} ${type.toString()} entities');
   });
 
-  success.restrictedRelations.forEach((relation, entities) {
+  preview.restrictedRelations.forEach((relation, entities) {
     print('${entities.length} entities would prevent deletion in relation: $relation');
   });
 }
@@ -86,14 +87,14 @@ if (preview.success) {
 Monitor deletion progress in real-time:
 
 ```dart
-final result = await manager
-    .deleteCascade('task-123')
-    .forUser(userId)
-    .withProgress((progress) {
-      print('Progress: ${progress.progressPercentage.toStringAsFixed(1)}% '
-            '(${progress.completed}/${progress.total}) - ${progress.currentEntityType}');
-    })
-    .execute();
+final result = await manager.cascadeDelete(
+  id: 'task-123',
+  userId: userId,
+  options: CascadeOptions(onProgress: (progress) {
+    print('Progress: ${progress.progressPercentage.toStringAsFixed(1)}% '
+        '(${progress.completed}/${progress.total}) - ${progress.currentEntityType}');
+  }),
+);
 ```
 
 ### Cancellation Support
@@ -103,11 +104,11 @@ Cancel long-running deletions:
 ```dart
 final token = CancellationToken();
 
-final future = manager
-    .deleteCascade('task-123')
-    .forUser(userId)
-    .withCancellation(token)
-    .execute();
+final future = manager.cascadeDelete(
+  id: 'task-123',
+  userId: userId,
+  options: CascadeOptions(cancellationToken: token),
+);
 
 // Cancel after 5 seconds if still running
 Future.delayed(Duration(seconds: 5), () {
@@ -124,34 +125,32 @@ if (result.success) {
 
 ### Timeout Protection
 
-Prevent hanging operations with timeouts:
+Prevent hanging operations with timeouts. The default is 30 seconds, checked between steps:
 
 ```dart
-final result = await manager
-    .deleteCascade('task-123')
-    .forUser(userId)
-    .withTimeout(Duration(seconds: 30))
-    .execute();
+final result = await manager.cascadeDelete(
+  id: 'task-123',
+  userId: userId,
+  options: const CascadeOptions(timeout: Duration(minutes: 2)),
+);
 ```
 
 ### Partial Deletes
 
-Allow partial success when some deletions fail:
+The first step that fails stops the plan. Allow partial deletes to run the remaining steps anyway:
 
 ```dart
-final result = await manager
-    .deleteCascade('task-123')
-    .forUser(userId)
-    .allowPartialDeletes()
-    .execute();
+final result = await manager.cascadeDelete(
+  id: 'task-123',
+  userId: userId,
+  options: const CascadeOptions(allowPartialDeletes: true),
+);
 
-// Check what was actually deleted
-if (result is CascadeSuccess<Task>) {
-  print('Successfully deleted ${result.totalDeleted} entities');
-  result.deletedEntities.forEach((type, entities) {
-    print('- ${entities.length} ${type.toString()}');
-  });
-}
+// A failure also reports what was actually deleted
+print('Deleted ${result.totalDeleted} entities');
+result.deletedEntities.forEach((type, entities) {
+  print('- ${entities.length} ${type.toString()}');
+});
 ```
 
 ## Entity Relationships Example
@@ -401,10 +400,7 @@ class Profile extends RelationalDatumEntity {
 Get detailed analytics about the deletion process:
 
 ```dart continue
-final result = await Datum.manager<User>()
-    .deleteCascade('user-123')
-    .forUser('user-123')
-    .execute();
+final result = await Datum.manager<User>().cascadeDelete(id: 'user-123', userId: 'user-123');
 
 if (result is CascadeSuccess<User>) {
   final analytics = result.analytics;
@@ -458,7 +454,7 @@ if (!result.success) {
 
 ```dart
 // Always preview critical deletions
-final preview = await manager.deleteCascade(task.id).forUser(userId).dryRun().execute();
+final preview = await manager.cascadeDelete(id: task.id, userId: userId, options: const CascadeOptions(dryRun: true));
 if (preview.totalDeleted > 100) {
   // Get user confirmation for large deletions before executing for real
   print('About to delete ${preview.totalDeleted} entities — confirm first.');
@@ -469,7 +465,7 @@ if (preview.totalDeleted > 100) {
 ### 2. Handle Restrict Violations Gracefully
 
 ```dart
-final result = await manager.deleteCascade(task.id).forUser(userId).execute();
+final result = await manager.cascadeDelete(id: task.id, userId: userId);
 
 if (result is CascadeFailure<Task> && result.error.code == 'RESTRICT_VIOLATION') {
   // Show the user which relation is preventing deletion
@@ -481,16 +477,16 @@ if (result is CascadeFailure<Task> && result.error.code == 'RESTRICT_VIOLATION')
 ### 3. Use Progress Callbacks for Long Operations
 
 ```dart
-final result = await manager
-    .deleteCascade(task.id)
-    .forUser(userId)
-    .withProgress((progress) {
-      // Drive your UI's progress indicator from here
-      if (progress.progressPercentage % 25 == 0) {
-        print('Deletion ${progress.progressPercentage}% complete');
-      }
-    })
-    .execute();
+final result = await manager.cascadeDelete(
+  id: task.id,
+  userId: userId,
+  options: CascadeOptions(onProgress: (progress) {
+    // Drive your UI's progress indicator from here
+    if (progress.progressPercentage % 25 == 0) {
+      print('Deletion ${progress.progressPercentage}% complete');
+    }
+  }),
+);
 ```
 
 ### 4. Set Appropriate Timeouts
@@ -502,11 +498,7 @@ final timeout = expectedEntityCount > 1000
     ? Duration(minutes: 5)
     : Duration(seconds: 30);
 
-final result = await manager
-    .deleteCascade(task.id)
-    .forUser(userId)
-    .withTimeout(timeout)
-    .execute();
+final result = await manager.cascadeDelete(id: task.id, userId: userId, options: CascadeOptions(timeout: timeout));
 ```
 
 ### 5. Use Cancellation for User-Initiated Operations
@@ -517,11 +509,7 @@ final token = CancellationToken();
 // Wire this to your UI's cancel button
 void onCancelPressed() => token.cancel();
 
-final result = await manager
-    .deleteCascade(task.id)
-    .forUser(userId)
-    .withCancellation(token)
-    .execute();
+final result = await manager.cascadeDelete(id: task.id, userId: userId, options: CascadeOptions(cancellationToken: token));
 ```
 
 ## Production Considerations
@@ -530,7 +518,7 @@ final result = await manager
 
 - Use batch processing for large datasets
 - Monitor analytics for performance bottlenecks
-- Consider using `allowPartialDeletes()` for resilient operations
+- Consider using `CascadeOptions(allowPartialDeletes: true)` for resilient operations
 
 ### Data Safety
 
@@ -578,7 +566,7 @@ test('deletes all related entities with cascade behavior', () async {
 
 // Test dry-run mode
 test('dry-run shows what would be deleted', () async {
-  final preview = await manager.deleteCascade(entityId).forUser(userId).dryRun().execute();
+  final preview = await manager.cascadeDelete(id: entityId, userId: userId, options: const CascadeOptions(dryRun: true));
   // Verify preview shows correct entities without deleting them
 });
 ```

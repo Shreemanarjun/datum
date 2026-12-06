@@ -6,9 +6,10 @@ import 'package:mocktail/mocktail.dart';
 import 'package:rxdart/rxdart.dart';
 
 import '../mocks/test_entity.dart';
+import '../mocks/forward_bulk_writes.dart';
 
 // Use proper mocktail mocks for adapters
-class MockLocalAdapter<T extends DatumEntityInterface> extends Mock implements LocalAdapter<T> {}
+class MockLocalAdapter<T extends DatumEntityInterface> extends Mock with ForwardBulkWrites<T> implements LocalAdapter<T> {}
 
 class MockRemoteAdapter<T extends DatumEntityInterface> extends Mock implements RemoteAdapter<T> {}
 
@@ -1133,12 +1134,13 @@ void main() async {
             'e1',
             userId,
             'Remote',
-          ).copyWith(version: 2, modifiedAt: DateTime.now());
+          ).copyWith(modifiedAt: DateTime.now());
+          // Same version, different content: both devices edited it.
           final localItem = TestEntity.create(
             'e1',
             userId,
             'Local',
-          ).copyWith(version: 1, modifiedAt: DateTime.now());
+          ).copyWith(modifiedAt: DateTime.now());
 
           when(
             () => localAdapter.getPendingOperations(userId),
@@ -1153,6 +1155,10 @@ void main() async {
             () => localAdapter.readByIds([remoteItem.id], userId: userId),
           ).thenAnswer((_) async => {remoteItem.id: localItem});
           when(() => localAdapter.update(any())).thenAnswer((_) async {});
+          // The local row wins at the remote's version: it is saved one above.
+          when(
+            () => localAdapter.patch(id: 'e1', delta: any(named: 'delta'), userId: userId),
+          ).thenAnswer((_) async => localItem.copyWith(version: remoteItem.version + 1));
           when(
             () => localAdapter.readAll(userId: any(named: 'userId')),
           ).thenAnswer((_) async => []);
@@ -1756,11 +1762,13 @@ void main() async {
       when(() => remoteAdapter.create(any())).thenThrow(originalError);
       // Stub dequeue to prevent it from blocking the test
       when(() => localAdapter.removePendingOperation(any())).thenAnswer((_) async {});
+      when(() => localAdapter.addPendingOperation(any(), any())).thenAnswer((_) async {});
 
       // Act & Assert
       final errorEventFuture = expectLater(manager.onSyncError, emits(isA<DatumSyncErrorEvent>().having((e) => e.error, 'error', originalError)));
       final syncThrowsFuture = expectLater(
-        () => manager.synchronize('user1'),
+        // Push first: this test is about an upload that fails.
+        () => manager.synchronize('user1', options: const DatumSyncOptions(direction: SyncDirection.pushThenPull)),
         throwsA(
           isA<UnknownException>()
               .having(

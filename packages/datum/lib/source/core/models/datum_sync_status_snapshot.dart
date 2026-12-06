@@ -1,5 +1,5 @@
 // ignore_for_file: public_member_api_docs, sort_constructors_first
-import 'package:equatable/equatable.dart';
+import 'package:collection/collection.dart';
 import 'package:meta/meta.dart';
 
 import 'package:datum/source/core/health/datum_health.dart';
@@ -27,7 +27,7 @@ enum DatumSyncStatus {
 
 /// An immutable snapshot describing the current sync state for a user.
 @immutable
-class DatumSyncStatusSnapshot extends Equatable {
+class DatumSyncStatusSnapshot {
   /// User ID for this snapshot.
   final String userId;
 
@@ -134,19 +134,25 @@ class DatumSyncStatusSnapshot extends Equatable {
     return 'DatumSyncStatusSnapshot(userId: $userId, status: $status, pendingOperations: $pendingOperations, completedOperations: $completedOperations, failedOperations: $failedOperations, progress: $progress, lastStartedAt: $lastStartedAt, lastCompletedAt: $lastCompletedAt, errors: $errors, syncedCount: $syncedCount, conflictsResolved: $conflictsResolved, health: $health)';
   }
 
+  // Compared on every status write by the signal that holds it: field by
+  // field, the ones that change most first.
   @override
-  List<Object?> get props => [
-        userId,
-        status,
-        pendingOperations,
-        completedOperations,
-        failedOperations,
-        progress,
-        lastStartedAt,
-        lastCompletedAt,
-        errors,
-        syncedCount,
-        conflictsResolved,
-        health,
-      ];
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DatumSyncStatusSnapshot &&
+          status == other.status &&
+          progress == other.progress &&
+          syncedCount == other.syncedCount &&
+          pendingOperations == other.pendingOperations &&
+          completedOperations == other.completedOperations &&
+          failedOperations == other.failedOperations &&
+          conflictsResolved == other.conflictsResolved &&
+          userId == other.userId &&
+          lastStartedAt == other.lastStartedAt &&
+          lastCompletedAt == other.lastCompletedAt &&
+          health == other.health &&
+          const ListEquality<Object>().equals(errors, other.errors);
+
+  @override
+  int get hashCode => Object.hash(userId, status, pendingOperations, completedOperations, failedOperations, progress, lastStartedAt, lastCompletedAt, Object.hashAll(errors), syncedCount, conflictsResolved, health);
 }

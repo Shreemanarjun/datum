@@ -1,7 +1,18 @@
 import 'package:datum/datum.dart';
 import 'package:test/test.dart';
 
+import '../../mocks/mock_adapters.dart';
 import '../../mocks/test_entity.dart';
+
+/// Keeps the warnings it is given.
+class _WarningLog extends DatumLogger {
+  _WarningLog() : super(enabled: false);
+
+  final warnings = <String>[];
+
+  @override
+  void warn(String message, {String? category, Map<String, dynamic>? metadata}) => warnings.add(message);
+}
 
 /// Adapter whose overwriteAllRawData can be armed to fail on a specific call,
 /// letting tests reach the executor's restore-failure branch.
@@ -169,6 +180,36 @@ void main() {
       expect(result.success, isTrue);
       expect(await adapter.getStoredSchemaVersion(), 5);
       expect((await adapter.getAllRawData()).single['value'], 1, reason: 'no rewrite happened');
+    });
+
+    test('an adapter that cannot migrate its queue gets one warning, and only while operations are queued', () async {
+      Future<List<String>> warningsFor(MockLocalAdapter<TestEntity> adapter) async {
+        final log = _WarningLog();
+        final step = [ColumnOperation.transform('value', (v, _) => (v as int) + 1)];
+        final result = await MigrationExecutor<TestEntity>(
+          localAdapter: adapter,
+          migrations: [
+            SchemaMigration(fromVersion: 0, toVersion: 1, operations: step),
+            SchemaMigration(fromVersion: 1, toVersion: 2, operations: step),
+          ],
+          targetVersion: 2,
+          logger: log,
+        ).execute();
+        expect(result.success, isTrue, reason: '${result.migrationError}');
+        return log.warnings;
+      }
+
+      final idle = MockLocalAdapter<TestEntity>(fromJson: TestEntity.fromJson);
+      await idle.create(_entity('a', value: 1));
+      expect(await warningsFor(idle), isEmpty);
+
+      final busy = MockLocalAdapter<TestEntity>(fromJson: TestEntity.fromJson);
+      await busy.create(_entity('a', value: 1));
+      final queued = DatumSyncOperation<TestEntity>(id: 'op', userId: 'u1', entityId: 'a', type: DatumOperationType.update, timestamp: DateTime(2026), data: _entity('a', value: 1));
+      await busy.addPendingOperation('u1', queued);
+      expect(await warningsFor(busy), [contains('PendingQueueMigrationCapable')], reason: 'once for the chain, not per step');
+      expect(await busy.getPendingOperations('u1'), [queued], reason: 'the queue is left as it was');
+      expect((await busy.getAllRawData()).single['value'], 3);
     });
 
     test('restore failure still reports the original migration error', () async {

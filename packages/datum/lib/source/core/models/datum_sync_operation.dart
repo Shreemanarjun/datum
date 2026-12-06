@@ -49,6 +49,19 @@ class DatumSyncOperation<T extends DatumEntityInterface> extends Equatable {
   /// The size of the data payload in bytes.
   final int sizeInBytes;
 
+  /// Why this operation failed permanently, or `null` while it is live.
+  /// Sync skips a parked operation, and later ones for the same entity, until
+  /// `DatumManager.retryParkedOperations` or `discardParkedOperations`.
+  final String? parkedError;
+
+  /// Whether sync has given up on this operation; see [parkedError].
+  bool get isParked => parkedError != null;
+
+  /// The version the row had on this device before this edit. A remote row
+  /// still at (or below) it has not changed since, so there is no conflict.
+  /// Null for a create, and for operations queued before this field existed.
+  final int? baseVersion;
+
   /// Creates a [DatumSyncOperation].
   const DatumSyncOperation({
     required this.id,
@@ -61,6 +74,8 @@ class DatumSyncOperation<T extends DatumEntityInterface> extends Equatable {
     this.delta,
     this.retryCount = 0,
     this.sizeInBytes = 0,
+    this.parkedError,
+    this.baseVersion,
   }) : assert(retryCount >= 0, 'retryCount cannot be negative');
 
   /// Creates a [DatumSyncOperation] from a map.
@@ -89,6 +104,8 @@ class DatumSyncOperation<T extends DatumEntityInterface> extends Equatable {
       timestamp: DateTime.fromMillisecondsSinceEpoch(map['timestamp'] as int),
       retryCount: map['retryCount'] as int? ?? 0,
       sizeInBytes: map['sizeInBytes'] as int? ?? 0,
+      parkedError: map['parkedError'] as String?,
+      baseVersion: map['baseVersion'] as int?,
     );
   }
 
@@ -104,6 +121,8 @@ class DatumSyncOperation<T extends DatumEntityInterface> extends Equatable {
     DateTime? timestamp,
     int? retryCount,
     int? sizeInBytes,
+    String? parkedError,
+    int? baseVersion,
   }) {
     return DatumSyncOperation<T>(
       id: id ?? this.id,
@@ -116,8 +135,26 @@ class DatumSyncOperation<T extends DatumEntityInterface> extends Equatable {
       timestamp: timestamp ?? this.timestamp,
       retryCount: retryCount ?? this.retryCount,
       sizeInBytes: sizeInBytes ?? this.sizeInBytes,
+      parkedError: parkedError ?? this.parkedError,
+      baseVersion: baseVersion ?? this.baseVersion,
     );
   }
+
+  /// A live copy of this parked operation with its retry budget reset. When
+  /// the full entity is held, the stored delta is dropped so the retry sends
+  /// the whole entity: the patch itself may be what failed.
+  DatumSyncOperation<T> unparked() => DatumSyncOperation<T>(
+        id: id,
+        userId: userId,
+        entityId: entityId,
+        entityTable: entityTable,
+        type: type,
+        timestamp: timestamp,
+        data: data,
+        delta: data == null ? delta : null,
+        sizeInBytes: sizeInBytes,
+        baseVersion: baseVersion,
+      );
 
   /// Converts the operation to a map representation.
   Map<String, dynamic> toMap() {
@@ -132,6 +169,8 @@ class DatumSyncOperation<T extends DatumEntityInterface> extends Equatable {
       'timestamp': timestamp.millisecondsSinceEpoch,
       'retryCount': retryCount,
       'sizeInBytes': sizeInBytes,
+      if (parkedError != null) 'parkedError': parkedError,
+      if (baseVersion != null) 'baseVersion': baseVersion,
     };
   }
 
@@ -150,6 +189,8 @@ class DatumSyncOperation<T extends DatumEntityInterface> extends Equatable {
         delta,
         retryCount,
         sizeInBytes,
+        parkedError,
+        baseVersion,
       ];
 
   @override

@@ -5,10 +5,11 @@ import 'dart:async';
 
 import '../mocks/mock_connectivity_checker.dart';
 import '../mocks/test_entity.dart';
+import '../mocks/forward_bulk_writes.dart';
 
 class MockedRemoteAdapter<T extends DatumEntityInterface> extends Mock implements RemoteAdapter<T> {}
 
-class MockedLocalAdapter<T extends DatumEntityInterface> extends Mock implements LocalAdapter<T> {}
+class MockedLocalAdapter<T extends DatumEntityInterface> extends Mock with ForwardBulkWrites<T> implements LocalAdapter<T> {}
 
 class MockDatumObserver<T extends DatumEntityInterface> extends Mock implements DatumObserver<T> {}
 
@@ -218,6 +219,9 @@ void main() {
         when(
           () => localAdapter.read(initialEntity.id, userId: 'user1'),
         ).thenAnswer((_) async => initialEntity);
+        // The scripted store holds what its reads and patches return.
+        var stored = initialEntity;
+        when(() => localAdapter.readAll(userId: 'user1')).thenAnswer((_) async => [stored]);
 
         when(() => remoteAdapter.create(any())).thenAnswer((_) async {});
         when(() => localAdapter.removePendingOperation(any())).thenAnswer((
@@ -256,7 +260,7 @@ void main() {
             delta: any(named: 'delta'),
             userId: any(named: 'userId'),
           ),
-        ).thenAnswer((_) async => updatedEntity);
+        ).thenAnswer((_) async => stored = updatedEntity);
         await manager.push(item: updatedEntity, userId: 'user1');
 
         // Update the stub to reflect the new pending 'update' operation.
@@ -428,6 +432,9 @@ void main() {
       when(
         () => localAdapter.read(initialEntity.id, userId: 'user1'),
       ).thenAnswer((_) async => initialEntity);
+      // The scripted store holds what its reads and patches return.
+      var stored = initialEntity;
+      when(() => localAdapter.readAll(userId: 'user1')).thenAnswer((_) async => [stored]);
       when(() => remoteAdapter.create(any())).thenAnswer((_) async {});
       when(() => localAdapter.getPendingOperations('user1')).thenAnswer(
         (_) async => [
@@ -446,6 +453,9 @@ void main() {
 
       // 2. ACT: Update and push, but make the patch fail once.
       final updatedEntity = initialEntity.copyWith(name: 'Updated Name');
+      when(
+        () => localAdapter.patch(id: any(named: 'id'), delta: any(named: 'delta'), userId: any(named: 'userId')),
+      ).thenAnswer((_) async => stored = updatedEntity);
       await manager.push(item: updatedEntity, userId: 'user1');
 
       when(
@@ -546,11 +556,11 @@ void main() {
         ),
       );
 
-      // The operation should have been removed from the queue to prevent
-      // it from blocking subsequent syncs.
-      final pendingOps = await testManager.getPendingCount('user1');
-      expect(pendingOps, 0);
-      verify(() => localAdapter.removePendingOperation('op-fail')).called(1);
+      // The operation is parked: kept queued with its error, never dropped.
+      verifyNever(() => localAdapter.removePendingOperation('op-fail'));
+      final parked = verify(() => localAdapter.addPendingOperation('user1', captureAny())).captured.single as DatumSyncOperation;
+      expect(parked.id, 'op-fail');
+      expect(parked.isParked, isTrue);
 
       await testManager.dispose();
     });

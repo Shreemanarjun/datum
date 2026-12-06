@@ -86,7 +86,7 @@ The main entry point for Datum operations, providing a comprehensive API for dat
 - `onSyncStarted` / `onSyncProgress` / `onSyncCompleted` / `onSyncError`: Sync lifecycle events
 - `onConflict`: Conflict detection events
 - `watchAll({String? userId})`: Reactive stream of all entities
-- `watchById(String id, String? userId)`: Reactive stream of single entity
+- `watchById(String id, {String? userId, bool includeDeleted})`: Reactive stream of single entity
 - `watchStorageSize({String? userId})`: Reactive storage size monitoring
 
 **Querying:**
@@ -101,9 +101,8 @@ The main entry point for Datum operations, providing a comprehensive API for dat
 - `pauseSync()` / `resumeSync()`: Pause/resume all sync activity
 
 **Cascading Delete:**
-- `cascadeDelete({required String id, required String userId})`: Delete entity and related entities based on cascade behaviors
+- `cascadeDelete({required String id, required String userId, CascadeOptions options})`: Delete entity and related entities based on cascade behaviors; the options add a dry run, progress, cancellation, a timeout and partial deletes
 - `getDeletePlan(String id, {String? userId})`: Preview what a cascade delete would touch
-- `executeCascadeDeleteWithOptions(...)`: Advanced cascade delete with full control
 
 **User Management:**
 - `switchUser({String? oldUserId, required String newUserId, ...})`: Switches active user with configurable strategy

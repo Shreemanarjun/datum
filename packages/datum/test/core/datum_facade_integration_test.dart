@@ -7,6 +7,7 @@ import 'package:mocktail/mocktail.dart';
 
 import '../mocks/mock_connectivity_checker.dart';
 import '../mocks/test_entity.dart';
+import '../mocks/forward_bulk_writes.dart';
 
 // A second entity type for multi-manager tests
 class TestEntity2 extends DatumEntity {
@@ -116,7 +117,7 @@ class UnregisteredEntity extends DatumEntity {
   Map<String, dynamic> toDatumMap({MapTarget target = MapTarget.local}) => {};
 }
 
-class MockedLocalAdapter<T extends DatumEntityInterface> extends Mock implements LocalAdapter<T> {}
+class MockedLocalAdapter<T extends DatumEntityInterface> extends Mock with ForwardBulkWrites<T> implements LocalAdapter<T> {}
 
 class MockedSyncRequestStrategy extends Mock implements DatumSyncRequestStrategy {}
 
@@ -453,6 +454,22 @@ void main() {
     });
 
     group('Facade "AndSync" methods', () {
+      test('item methods resolve the manager from the item when T is erased to the base interface', () async {
+        await initializeDatum();
+        when(() => localAdapter1.read(any(), userId: 'u1')).thenAnswer((_) async => null);
+        // A return-type context like this makes Dart infer T as the base
+        // interface; it used to throw "Cannot use DatumEntityInterface directly".
+        Future<(Object?, DatumSyncResult<DatumEntityInterface>)> erased(TestEntity e) => Datum.instance.pushAndSync(item: e, userId: 'u1');
+        Future<DatumEntityInterface> erasedCreate(DatumEntityInterface e) => Datum.instance.create(e);
+
+        final (saved, result) = await erased(TestEntity.create('e1', 'u1', 'Item 1'));
+        expect((saved! as TestEntity).id, 'e1');
+        expect(result.wasSkipped || result.isSuccess, isTrue);
+        expect((await erasedCreate(TestEntity.create('e2', 'u1', 'Item 2'))).id, 'e2');
+        verify(() => localAdapter1.create(any())).called(2);
+        expect(() => Datum.manager<DatumEntityInterface>(), throwsArgumentError, reason: 'type-only lookup still rejects the base type');
+      });
+
       test('Datum.pushAndSync() delegates and performs both actions', () async {
         // Arrange
         await initializeDatum();
@@ -492,7 +509,7 @@ void main() {
         expect(syncResult.syncedCount, 1);
       });
 
-      test('Datum.updateAndSync() delegates and performs both actions', () async {
+      test('Datum.pushAndSync() of an existing row patches it and syncs', () async {
         // Arrange
         await initializeDatum();
         final initialEntity = TestEntity.create('e1', 'u1', 'Item 1');
@@ -535,7 +552,7 @@ void main() {
         ).thenAnswer((_) async => updatedEntity);
 
         // Act
-        final (savedItem, syncResult) = await Datum.instance.updateAndSync<TestEntity>(item: updatedEntity, userId: 'u1');
+        final (savedItem, syncResult) = await Datum.instance.pushAndSync<TestEntity>(item: updatedEntity, userId: 'u1');
 
         // Assert
         // 1. Update was called (via patch)
@@ -675,9 +692,14 @@ void main() {
       // Act
       await Datum.instance.synchronize('u1');
 
-      // Assert
-      verify(() => remoteAdapter1.create(any(that: isA<TestEntity>()))).called(1);
-      verify(() => remoteAdapter2.create(any(that: isA<TestEntity2>()))).called(1);
+      // Assert: every manager synced, in registration order — that order is
+      // the sync priority (register parents / the most important type first).
+      verifyInOrder([
+        () => remoteAdapter1.create(any(that: isA<TestEntity>())),
+        () => remoteAdapter2.create(any(that: isA<TestEntity2>())),
+      ]);
+      verifyNever(() => remoteAdapter1.create(any()));
+      verifyNever(() => remoteAdapter2.create(any()));
     });
 
     group('Global synchronize with different directions', () {

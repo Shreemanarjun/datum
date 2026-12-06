@@ -1,25 +1,29 @@
 import 'package:example/features/tasks/data/entities/task.dart';
 import 'package:example/features/tasks/presentation/widgets/task_list_item.dart';
-
-import 'package:example/shared/riverpod_ext/asynvalue_easy_when.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shadcn_ui/shadcn_ui.dart';
+import 'package:signals_flutter/signals_flutter.dart';
 
-class TaskList extends ConsumerWidget {
+class TaskList extends StatelessWidget {
   const TaskList({
     super.key,
-    required this.tasksAsync,
+    required this.tasks,
+    required this.pendingIds,
+    required this.onToggle,
     required this.onUpdate,
     required this.onDelete,
   });
 
-  final AsyncValue<List<Task>> tasksAsync;
+  final AsyncState<List<Task>> tasks;
+  final AsyncState<Set<String>> pendingIds;
+  final void Function(Task) onToggle;
   final void Function(Task) onUpdate;
   final void Function(Task) onDelete;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    return tasksAsync.easyWhen(
+  Widget build(BuildContext context) {
+    final colors = ShadTheme.of(context).colorScheme;
+    return tasks.map(
       data: (tasks) {
         if (tasks.isEmpty) {
           return Center(
@@ -29,7 +33,7 @@ class TaskList extends ConsumerWidget {
                 Icon(
                   Icons.task_alt,
                   size: 64,
-                  color: Colors.grey.shade300,
+                  color: colors.mutedForeground,
                 ),
                 const SizedBox(height: 16),
                 Text(
@@ -37,7 +41,7 @@ class TaskList extends ConsumerWidget {
                   style: TextStyle(
                     fontSize: 20,
                     fontWeight: FontWeight.w600,
-                    color: Colors.grey.shade800,
+                    color: colors.foreground,
                   ),
                 ),
                 const SizedBox(height: 8),
@@ -45,7 +49,7 @@ class TaskList extends ConsumerWidget {
                   'Create a task to get started!',
                   style: TextStyle(
                     fontSize: 16,
-                    color: Colors.grey.shade500,
+                    color: colors.mutedForeground,
                   ),
                 ),
               ],
@@ -60,13 +64,16 @@ class TaskList extends ConsumerWidget {
             return TaskListItem(
               key: ValueKey(task.id),
               task: task,
+              pendingIds: pendingIds,
+              onToggle: onToggle,
               onUpdate: onUpdate,
               onDelete: onDelete,
             );
           },
         );
       },
-      loadingWidget: () => const Center(
+      error: (error, _) => Center(child: Text('Error: $error')),
+      loading: () => const Center(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [

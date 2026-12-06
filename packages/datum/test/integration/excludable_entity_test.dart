@@ -3,8 +3,9 @@ import 'package:mocktail/mocktail.dart';
 import 'package:datum/datum.dart';
 
 import '../mocks/mock_connectivity_checker.dart';
+import '../mocks/forward_bulk_writes.dart';
 
-class MockedLocalAdapter<T extends DatumEntityInterface> extends Mock implements LocalAdapter<T> {}
+class MockedLocalAdapter<T extends DatumEntityInterface> extends Mock with ForwardBulkWrites<T> implements LocalAdapter<T> {}
 
 class MockedRemoteAdapter<T extends DatumEntityInterface> extends Mock implements RemoteAdapter<T> {}
 
@@ -371,9 +372,6 @@ void main() {
       when(
         () => localAdapter.readByIds(any(), userId: any(named: 'userId')),
       ).thenAnswer((_) async => {});
-      when(
-        () => localAdapter.readAll(userId: 'u1'),
-      ).thenAnswer((_) async => []);
 
       // 1. Create and sync an initial entity
       final initial = ExcludableEntity(
@@ -388,6 +386,9 @@ void main() {
       when(
         () => localAdapter.read(initial.id, userId: 'u1'),
       ).thenAnswer((_) async => initial);
+      // The scripted store holds what its reads and patches return.
+      var stored = initial;
+      when(() => localAdapter.readAll(userId: 'u1')).thenAnswer((_) async => [stored]);
 
       await manager.push(item: initial, userId: 'u1');
       await manager.synchronize('u1');
@@ -399,6 +400,9 @@ void main() {
         }, // Change remote field
         name: 'Updated Name', // Change common field
       );
+      when(
+        () => localAdapter.patch(id: 'e-patch', delta: any(named: 'delta'), userId: 'u1'),
+      ).thenAnswer((_) async => stored = updated);
       await manager.push(item: updated, userId: 'u1');
       await manager.synchronize('u1');
       // Assert that the map sent to the remote adapter for the patch includes the remote field

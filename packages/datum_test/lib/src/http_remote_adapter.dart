@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -12,12 +13,23 @@ import 'package:datum/datum.dart';
 /// - HTTP 404                                  → [EntityNotFoundException]
 /// - HTTP 409                                  → [ConflictException]
 /// - other non-2xx                             → [NetworkException] (not retryable)
+///
+/// With [liveChanges], [changeStream] is the server's live feed
+/// (`GET /changes`, Server-Sent Events). It reopens by itself after a drop
+/// and replays nothing.
 class HttpRemoteAdapter<T extends DatumEntityInterface> extends RemoteAdapter<T>
     with DeltaSyncCapable<T> {
-  HttpRemoteAdapter({required this.baseUri, required this.fromMap});
+  HttpRemoteAdapter({required this.baseUri, required this.fromMap, this.liveChanges = false, this.liveChangesUserId});
 
   final Uri baseUri;
   final T Function(Map<String, dynamic> map) fromMap;
+
+  /// Whether [changeStream] delivers the server's live feed (null otherwise).
+  final bool liveChanges;
+
+  /// The user whose changes the live feed carries (every user's when null).
+  final String? liveChangesUserId;
+
   final HttpClient _client = HttpClient()
     ..connectionTimeout = const Duration(seconds: 5);
 
@@ -28,10 +40,65 @@ class HttpRemoteAdapter<T extends DatumEntityInterface> extends RemoteAdapter<T>
   Future<void> initialize() async {}
 
   @override
-  Stream<DatumChangeDetail<T>>? get changeStream => null;
+  Stream<DatumChangeDetail<T>>? get changeStream => _changes?.stream;
 
   @override
-  Future<void> dispose() async => _client.close(force: true);
+  Future<void> dispose() async {
+    _feedRetry?.cancel();
+    unawaited(_changes?.close());
+    _client.close(force: true);
+  }
+
+  // --- Live feed (Server-Sent Events) --------------------------------------
+
+  static const _feedMinBackoff = Duration(milliseconds: 50);
+  static const _feedMaxBackoff = Duration(seconds: 1);
+
+  late final StreamController<DatumChangeDetail<T>>? _changes = liveChanges ? StreamController(onListen: _openFeed) : null;
+  Duration _feedBackoff = _feedMinBackoff;
+  Timer? _feedRetry;
+
+  /// Reads the feed until it ends, then opens it again after a backoff: 50 ms
+  /// doubling to 1 s, back to 50 ms once the server accepts a connection.
+  Future<void> _openFeed() async {
+    final changes = _changes!;
+    try {
+      final userId = liveChangesUserId;
+      final request = await _client.getUrl(baseUri.replace(path: '/changes', queryParameters: userId == null ? null : {'userId': userId}));
+      request.headers.set(HttpHeaders.acceptHeader, 'text/event-stream');
+      final response = await request.close();
+      if (response.statusCode == 200) _feedBackoff = _feedMinBackoff;
+      // One event is one `data:` line; a refusal's body has none.
+      await for (final line in response.transform(utf8.decoder).transform(const LineSplitter())) {
+        if (line.startsWith('data:') && !changes.isClosed) _addChange(changes, line.substring(5));
+      }
+    } on Object {
+      // Dropped, refused or unreachable: opened again below.
+    }
+    if (changes.isClosed) return;
+    _feedRetry = Timer(_feedBackoff, _openFeed);
+    _feedBackoff = _feedBackoff * 2 > _feedMaxBackoff ? _feedMaxBackoff : _feedBackoff * 2;
+  }
+
+  /// Decodes one feed event. A malformed one is reported on the stream and
+  /// the feed goes on.
+  void _addChange(StreamController<DatumChangeDetail<T>> changes, String json) {
+    try {
+      final event = Map<String, dynamic>.from(_decode(json) as Map);
+      final type = DatumOperationType.values.byName(event['type'] as String);
+      final row = fromMap(Map<String, dynamic>.from(event['data'] as Map));
+      changes.add(DatumChangeDetail<T>(
+        type: type,
+        entityId: row.id,
+        userId: event['userId'] as String,
+        // When the change was made: a delete leaves the row's time as it was.
+        timestamp: type == DatumOperationType.delete ? DateTime.parse(event['at'] as String) : row.modifiedAt,
+        data: row,
+      ));
+    } on Object catch (e, stack) {
+      changes.addError(e, stack);
+    }
+  }
 
   Future<(int, String)> _request(
     String method,
@@ -47,12 +114,25 @@ class HttpRemoteAdapter<T extends DatumEntityInterface> extends RemoteAdapter<T>
         queryParameters: params.isEmpty ? null : params,
       );
       final request = await _client.openUrl(method, uri);
+      // A resent write carries the same key, so the server applies it once.
+      // The row id tells apart the requests of one bulk engine call.
+      final key = method == 'GET' ? null : DatumWriteContext.idempotencyKey;
+      if (key != null) request.headers.set('Idempotency-Key', '$key:${body is Map && body['id'] != null ? body['id'] : path}');
       if (body != null) {
         request.headers.contentType = ContentType.json;
         request.write(jsonEncode(body));
       }
       final response = await request.close();
       final text = await utf8.decodeStream(response);
+      final retryAfter = int.tryParse(response.headers.value(HttpHeaders.retryAfterHeader) ?? '');
+      if (retryAfter != null && response.statusCode >= 400) {
+        // The server named its own wait: surface it so the engine honors it.
+        throw NetworkException(
+          message: 'Server responded ${response.statusCode}: $text',
+          retryAfter: Duration(seconds: retryAfter),
+          statusCode: response.statusCode,
+        );
+      }
       return (response.statusCode, text);
     } on SocketException catch (e) {
       throw NetworkException(
@@ -91,9 +171,17 @@ class HttpRemoteAdapter<T extends DatumEntityInterface> extends RemoteAdapter<T>
         message: 'Remote rejected write (version conflict): $body',
       );
     }
+    if (status == 401) {
+      throw AuthenticationException(message: 'Server responded 401: $body');
+    }
+    if (status == 410) {
+      throw ResyncRequiredException(message: 'Server responded 410: $body');
+    }
     throw NetworkException(
       message: 'Server responded $status: $body',
-      isRetryable: status >= 500,
+      // 408 (timeout) and 429 (rate limit) are worth another try, like 5xx.
+      isRetryable: status >= 500 || status == 408 || status == 429,
+      statusCode: status,
     );
   }
 
@@ -112,6 +200,13 @@ class HttpRemoteAdapter<T extends DatumEntityInterface> extends RemoteAdapter<T>
     query: {'modifiedSince': since.toIso8601String()},
   );
 
+  @override
+  Future<DateTime?> remoteNow() async {
+    final (status, text) = await _request('GET', '/time');
+    if (status != 200) _fail(status, text);
+    return DateTime.parse((_decode(text) as Map)['now'] as String);
+  }
+
   Future<List<T>> _readEntities({
     String? userId,
     DatumSyncScope? scope,
@@ -124,9 +219,7 @@ class HttpRemoteAdapter<T extends DatumEntityInterface> extends RemoteAdapter<T>
       query: query,
     );
     if (status != 200) _fail(status, text);
-    final items = (_decode(text) as List)
-        .map((raw) => fromMap(Map<String, dynamic>.from(raw as Map)))
-        .toList();
+    final items = await EventLoopBudget().mapAll(_decode(text) as List, (raw) => fromMap(Map<String, dynamic>.from(raw as Map)));
     if (scope != null) {
       return DatumQueryMatcher.apply(items, scope.query);
     }
@@ -240,7 +333,11 @@ class HttpRemoteAdapter<T extends DatumEntityInterface> extends RemoteAdapter<T>
 class CursorHttpRemoteAdapter<T extends DatumEntityInterface>
     extends HttpRemoteAdapter<T>
     with CursorSyncCapable<T> {
-  CursorHttpRemoteAdapter({required super.baseUri, required super.fromMap});
+  CursorHttpRemoteAdapter({required super.baseUri, required super.fromMap, super.liveChanges, super.liveChangesUserId});
+
+  // A cursor feed keeps no watermark, so nothing needs the server's clock.
+  @override
+  Future<DateTime?> remoteNow() async => null;
 
   @override
   Future<CursorPage<T>> readChanges(
@@ -256,9 +353,7 @@ class CursorHttpRemoteAdapter<T extends DatumEntityInterface>
     );
     if (status != 200) _fail(status, text);
     final body = Map<String, dynamic>.from(_decode(text) as Map);
-    var items = (body['items'] as List)
-        .map((raw) => fromMap(Map<String, dynamic>.from(raw as Map)))
-        .toList();
+    var items = await EventLoopBudget().mapAll(body['items'] as List, (raw) => fromMap(Map<String, dynamic>.from(raw as Map)));
     if (scope != null) {
       items = DatumQueryMatcher.apply(items, scope.query);
     }

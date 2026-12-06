@@ -1,19 +1,18 @@
 import 'dart:async';
 
 import 'package:datum/datum.dart';
+import 'package:signals_core/signals_core.dart';
 
 import 'package:test/test.dart';
 import 'package:mocktail/mocktail.dart';
 
-import 'package:rxdart/rxdart.dart';
 import '../mocks/mock_connectivity_checker.dart';
 import '../mocks/test_entity.dart';
 import 'auto_start_sync_test.dart';
 import 'datum_config_test.dart';
+import '../mocks/forward_bulk_writes.dart';
 
-class MockIsolateHelper extends Mock implements IsolateHelper {}
-
-class MockLocalAdapter<T extends DatumEntityInterface> extends Mock implements LocalAdapter<T> {}
+class MockLocalAdapter<T extends DatumEntityInterface> extends Mock with ForwardBulkWrites<T> implements LocalAdapter<T> {}
 
 class MockRemoteAdapter<T extends DatumEntityInterface> extends Mock implements RemoteAdapter<T> {}
 
@@ -28,9 +27,8 @@ void main() {
     late QueueManager<TestEntity> queueManager;
     late MockConnectivityChecker connectivity;
     late StreamController<DatumSyncEvent<TestEntity>> eventController;
-    late BehaviorSubject<DatumSyncStatusSnapshot> statusSubject;
-    late BehaviorSubject<DatumSyncMetadata> metadataSubject;
-    late MockIsolateHelper isolateHelper;
+    late Signal<DatumSyncStatusSnapshot> statusSubject;
+    late Signal<DatumSyncMetadata?> metadataSubject;
     late MockLogger logger;
     late DatumSyncEngine<TestEntity> syncEngine;
 
@@ -83,12 +81,11 @@ void main() {
       );
       connectivity = MockConnectivityChecker();
       eventController = StreamController<DatumSyncEvent<TestEntity>>.broadcast();
-      statusSubject = BehaviorSubject<DatumSyncStatusSnapshot>.seeded(
+      statusSubject = signal<DatumSyncStatusSnapshot>(
         DatumSyncStatusSnapshot.initial(''),
       );
       logger = MockLogger();
-      metadataSubject = BehaviorSubject<DatumSyncMetadata>();
-      isolateHelper = MockIsolateHelper();
+      metadataSubject = signal<DatumSyncMetadata?>(null);
 
       syncEngine = DatumSyncEngine<TestEntity>(
         localAdapter: localAdapter,
@@ -100,9 +97,8 @@ void main() {
         config: const DatumConfig(),
         connectivityChecker: connectivity,
         eventController: eventController,
-        statusSubject: statusSubject,
-        metadataSubject: metadataSubject,
-        isolateHelper: isolateHelper,
+        statusSignal: statusSubject,
+        metadataSignal: metadataSubject,
       );
 
       // Add default stubs for methods called during sync
@@ -186,8 +182,8 @@ void main() {
 
     tearDown(() async {
       await eventController.close();
-      await statusSubject.close();
-      await metadataSubject.close();
+      statusSubject.dispose();
+      metadataSubject.dispose();
     });
 
     test(
@@ -487,16 +483,9 @@ void main() {
 
     group('Conflict Resolution Logging', () {
       setUp(() {
-        final remoteItem = TestEntity.create(
-          'e1',
-          'user-1',
-          'Remote',
-        ).copyWith(version: 2);
-        final localItem = TestEntity.create(
-          'e1',
-          'user-1',
-          'Local',
-        ).copyWith(version: 1);
+        // Edited on both devices from the same version: a real conflict.
+        final remoteItem = TestEntity.create('e1', 'user-1', 'Remote');
+        final localItem = TestEntity.create('e1', 'user-1', 'Local');
 
         when(
           () => remoteAdapter.readAll(userId: 'user-1'),
@@ -527,9 +516,8 @@ void main() {
           config: const DatumConfig(),
           connectivityChecker: connectivity,
           eventController: eventController,
-          statusSubject: statusSubject,
-          metadataSubject: metadataSubject,
-          isolateHelper: isolateHelper,
+          statusSignal: statusSubject,
+          metadataSignal: metadataSubject,
         );
 
         // Act
@@ -564,9 +552,8 @@ void main() {
             config: const DatumConfig(),
             connectivityChecker: connectivity,
             eventController: eventController,
-            statusSubject: statusSubject,
-            metadataSubject: metadataSubject,
-            isolateHelper: isolateHelper,
+            statusSignal: statusSubject,
+            metadataSignal: metadataSubject,
           );
 
           // Act
@@ -607,9 +594,8 @@ void main() {
           config: const DatumConfig(),
           connectivityChecker: connectivity,
           eventController: eventController,
-          statusSubject: statusSubject,
-          metadataSubject: metadataSubject,
-          isolateHelper: isolateHelper,
+          statusSignal: statusSubject,
+          metadataSignal: metadataSubject,
         );
 
         // Act & Assert
@@ -636,7 +622,13 @@ void main() {
       ).thenAnswer((_) async {});
       when(() => localAdapter.create(any())).thenAnswer((_) async {});
 
-      final futureMetadata = metadataSubject.stream.first;
+      // The first metadata the cycle writes (the signal starts as null).
+      final written = Completer<DatumSyncMetadata>();
+      final stopWatching = metadataSubject.subscribe((m) {
+        if (m != null && !written.isCompleted) written.complete(m);
+      });
+      addTearDown(stopWatching);
+      final futureMetadata = written.future;
 
       // Act
       await syncEngine.synchronize('user-1');
@@ -734,9 +726,8 @@ void main() {
     late QueueManager<TestEntity> queueManager;
     late MockConnectivityChecker connectivity;
     late StreamController<DatumSyncEvent<TestEntity>> eventController;
-    late BehaviorSubject<DatumSyncStatusSnapshot> statusSubject;
-    late BehaviorSubject<DatumSyncMetadata> metadataSubject;
-    late MockIsolateHelper isolateHelper;
+    late Signal<DatumSyncStatusSnapshot> statusSubject;
+    late Signal<DatumSyncMetadata?> metadataSubject;
     late MockLogger logger;
     late MockDatumObserver<TestEntity> localObserver;
     late MockGlobalDatumObserver globalObserver;
@@ -793,12 +784,11 @@ void main() {
       );
       connectivity = MockConnectivityChecker();
       eventController = StreamController<DatumSyncEvent<TestEntity>>.broadcast();
-      statusSubject = BehaviorSubject<DatumSyncStatusSnapshot>.seeded(
+      statusSubject = signal<DatumSyncStatusSnapshot>(
         DatumSyncStatusSnapshot.initial(''),
       );
       logger = MockLogger();
-      metadataSubject = BehaviorSubject<DatumSyncMetadata>();
-      isolateHelper = MockIsolateHelper();
+      metadataSubject = signal<DatumSyncMetadata?>(null);
 
       syncEngine = DatumSyncEngine<TestEntity>(
         localAdapter: localAdapter,
@@ -810,9 +800,8 @@ void main() {
         config: const DatumConfig(),
         connectivityChecker: connectivity,
         eventController: eventController,
-        statusSubject: statusSubject,
-        metadataSubject: metadataSubject,
-        isolateHelper: isolateHelper,
+        statusSignal: statusSubject,
+        metadataSignal: metadataSubject,
         localObservers: [localObserver],
         globalObservers: [globalObserver],
       );
@@ -864,8 +853,8 @@ void main() {
 
     tearDown(() async {
       await eventController.close();
-      await statusSubject.close();
-      await metadataSubject.close();
+      statusSubject.dispose();
+      metadataSubject.dispose();
     });
 
     test('notifies observers on create operation start', () async {

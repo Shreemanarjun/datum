@@ -1,6 +1,7 @@
 // ignore_for_file: public_member_api_docs, sort_constructors_first
 import 'package:datum/source/core/errors/datum_exception.dart';
 import 'package:equatable/equatable.dart';
+import 'package:signals_core/signals_core.dart' show SignalsObserver;
 import 'package:datum/source/core/migration/migration.dart';
 import 'package:datum/source/utils/datum_logger.dart';
 
@@ -8,7 +9,7 @@ import 'package:datum/source/core/models/error_strategy.dart';
 import 'package:datum/source/core/models/user_switch_models.dart';
 import 'package:datum/source/core/resolver/conflict_resolution.dart';
 import 'package:datum/source/core/sync/datum_sync_execution_strategy.dart';
-import 'package:datum/source/core/manager/datum_sync_request_strategy.dart';
+import 'package:datum/source/core/sync/datum_sync_request_strategy.dart';
 import 'package:datum/source/core/models/datum_sync_options.dart';
 import 'package:datum/source/core/models/cold_start_strategy.dart';
 import 'package:datum/source/core/schema/datum_schema.dart';
@@ -28,22 +29,6 @@ typedef MigrationErrorHandler = Future<void> Function(Object error, StackTrace s
 /// the default direction will be used.
 typedef SyncDirectionResolver = SyncDirection? Function(int pendingCount, SyncDirection defaultDirection);
 
-/// Defines the direction of a synchronization operation.
-/// Defines the order of operations during a synchronization cycle.
-enum SyncDirection {
-  /// Push local changes first, then pull remote changes. This is the default.
-  pushThenPull,
-
-  /// Pull remote changes first, then push local changes.
-  pullThenPush,
-
-  /// Only push local changes to the remote.
-  pushOnly,
-
-  /// Only pull remote changes to local.
-  pullOnly,
-}
-
 /// Defines how delete operations are handled by the DatumManager.
 enum DeleteBehavior {
   /// Marks items as deleted locally and queues a delete operation. The item is
@@ -56,6 +41,18 @@ enum DeleteBehavior {
   /// operation. This may lead to inconsistent states if the app is offline,
   /// as the local UI will reflect a deletion that has not yet been synced.
   hardDelete,
+}
+
+/// What a sync does when an adapter throws [AuthenticationException]
+/// (an expired or missing session).
+enum AuthErrorPolicy {
+  /// Keep the operation queued untouched and pause the manager until the
+  /// user signs in again (see [DatumConfig.authState]). The default.
+  pauseSync,
+
+  /// Treat it like any other non-retryable failure: park the operation until
+  /// `retryParkedOperations` is called.
+  park,
 }
 
 /// Configuration for the Datum engine and its managers.
@@ -86,7 +83,13 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
   /// Whether to enable detailed logging from the Datum engine.
   final bool enableLogging;
 
-  /// The default direction for synchronization.
+  /// Whether the `signals_core` observer (DevTools and debug log reporting)
+  /// stays on. Off by default: the engine removes the observer when it
+  /// starts, including one the app installed (`SignalsObserver.instance`).
+  final bool signalsDevTools;
+
+  /// The default direction for synchronization: [SyncDirection.pullThenPush],
+  /// so conflicting edits reach the conflict resolver.
   final SyncDirection defaultSyncDirection;
 
   /// The current version of the data schema for migration purposes.
@@ -128,13 +131,9 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
   /// These options will be merged with any options passed to individual sync calls.
   final DatumSyncOptions<T>? defaultSyncOptions;
 
-  /// The maximum number of entries to keep in the change cache.
-  /// When exceeded, older entries are removed to prevent unbounded memory growth.
+  /// The most changes the change cache remembers at once: beyond it the
+  /// oldest are forgotten first.
   final int maxChangeCacheSize;
-
-  /// The interval for periodic cleanup of the change cache.
-  /// This is in addition to the immediate cleanup based on changeCacheDuration.
-  final Duration changeCacheCleanupInterval;
 
   /// The batch size for processing remote changes during sync operations.
   /// Larger batches reduce memory overhead but may increase latency.
@@ -207,15 +206,15 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
   /// if you have measured a need and understand those trade-offs.
   final bool enableQueryCache;
 
-  /// Whether to cache the per-user content hash used when stamping sync
-  /// metadata, so an idle sync cycle skips an O(n) `readAll` + rehash of the
-  /// whole local dataset.
+  /// Whether to keep the per-user content hash used when stamping sync
+  /// metadata, so a sync cycle skips an O(n) `readAll` + rehash of the whole
+  /// local dataset.
   ///
-  /// Defaults to **true**. Every write that flows through the manager, the
-  /// sync engine, or an adapter `changeStream` invalidates the cache. Disable
-  /// only if something writes to local storage completely out-of-band (no
-  /// manager, no change stream) — such writes are invisible to the cache the
-  /// same way they are invisible to queueing and reactivity.
+  /// Defaults to **true**. Every write that flows through the manager or the
+  /// sync engine updates the hash. A row written straight to the local store
+  /// is invisible to it, the same way it is invisible to queueing: call
+  /// `DatumManager.invalidateMetadataHash` after such a write, or disable
+  /// this.
   final bool enableMetadataHashCache;
 
   /// Whether the pull phase may use **incremental pulls** when the remote
@@ -235,25 +234,8 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
   /// The maximum size of the query cache.
   final int maxQueryCacheSize;
 
-  /// The maximum size of the relationship query cache.
-  final int maxRelationshipQueryCacheSize;
-
-  /// The maximum size of the entity existence cache.
-  final int maxEntityExistenceCacheSize;
-
-  /// Whether to offload the entire synchronization process to a background isolate.
-  ///
-  /// Requires that [LocalAdapter] and [RemoteAdapter] be sendable to an isolate.
-  /// This usually means they cannot hold open database connections or other
-  /// non-sendable resources directly, or they must be able to re-establish
-  /// connections in the new isolate.
-  final bool useIsolateSync;
-
   /// The declared runtime schema for this entity — powers typed reads and,
   /// with [autoMigrate], schema reconciliation at initialize.
-  ///
-  /// With [useIsolateSync], the schema's getters/codecs must be
-  /// isolate-sendable (top-level or static closures).
   final DatumSchema<T>? schema;
 
   /// Whether to reconcile the store's shape with [schema] during
@@ -267,6 +249,18 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
   /// [schema]. Off by default — destructive changes are opt-in.
   final bool autoMigrateDropColumns;
 
+  /// How an [AuthenticationException] from an adapter is handled.
+  final AuthErrorPolicy authErrorPolicy;
+
+  /// Signed-in state from your auth provider (`true` = valid session). After
+  /// an [AuthErrorPolicy.pauseSync] pause, the next `true` resumes sync and
+  /// re-syncs the affected users. Without it, call `resumeSync()` yourself.
+  final Stream<bool>? authState;
+
+  /// When set, a local write schedules a debounced sync for its user after
+  /// this quiet period. Null (default): only auto-sync and explicit calls.
+  final Duration? syncAfterWriteDelay;
+
   const DatumConfig({
     this.autoSyncInterval = const Duration(minutes: 15),
     this.autoStartSync = false,
@@ -275,7 +269,8 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
     this.defaultUserSwitchStrategy = UserSwitchStrategy.syncThenSwitch,
     this.initialUserId,
     this.enableLogging = true,
-    this.defaultSyncDirection = SyncDirection.pushThenPull,
+    this.signalsDevTools = false,
+    this.defaultSyncDirection = SyncDirection.pullThenPush,
     this.schemaVersion = 0,
     this.migrations = const [],
     this.syncExecutionStrategy = const SequentialStrategy(),
@@ -290,7 +285,6 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
     this.changeCacheDuration = const Duration(seconds: 5),
     this.defaultSyncOptions,
     this.maxChangeCacheSize = 1000,
-    this.changeCacheCleanupInterval = const Duration(seconds: 30),
     this.remoteSyncBatchSize = 100,
     this.remoteStreamBatchSize = 50,
     this.progressEventFrequency = 50,
@@ -308,12 +302,12 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
     this.enableDeltaSync = true,
     this.deltaSyncOverlap = const Duration(minutes: 5),
     this.maxQueryCacheSize = 100,
-    this.maxRelationshipQueryCacheSize = 200,
-    this.maxEntityExistenceCacheSize = 500,
-    this.useIsolateSync = false,
     this.schema,
     this.autoMigrate = false,
     this.autoMigrateDropColumns = false,
+    this.authErrorPolicy = AuthErrorPolicy.pauseSync,
+    this.authState,
+    this.syncAfterWriteDelay,
   });
 
   /// A default configuration with sensible production values.
@@ -330,6 +324,7 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
     UserSwitchStrategy? defaultUserSwitchStrategy,
     Future<String?> Function()? initialUserId,
     bool? enableLogging,
+    bool? signalsDevTools,
     SyncDirection? defaultSyncDirection,
     int? schemaVersion,
     List<Migration>? migrations,
@@ -341,7 +336,6 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
     Duration? changeCacheDuration,
     DatumSyncOptions<E>? defaultSyncOptions,
     int? maxChangeCacheSize,
-    Duration? changeCacheCleanupInterval,
     int? remoteSyncBatchSize,
     int? remoteStreamBatchSize,
     int? progressEventFrequency,
@@ -359,12 +353,12 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
     bool? enableDeltaSync,
     Duration? deltaSyncOverlap,
     int? maxQueryCacheSize,
-    int? maxRelationshipQueryCacheSize,
-    int? maxEntityExistenceCacheSize,
-    bool? useIsolateSync,
     DatumSchema<E>? schema,
     bool? autoMigrate,
     bool? autoMigrateDropColumns,
+    AuthErrorPolicy? authErrorPolicy,
+    Stream<bool>? authState,
+    Duration? syncAfterWriteDelay,
   }) {
     return DatumConfig<E>(
       autoSyncInterval: autoSyncInterval ?? this.autoSyncInterval,
@@ -379,6 +373,7 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
       defaultUserSwitchStrategy: defaultUserSwitchStrategy ?? this.defaultUserSwitchStrategy,
       initialUserId: initialUserId ?? this.initialUserId,
       enableLogging: enableLogging ?? this.enableLogging,
+      signalsDevTools: signalsDevTools ?? this.signalsDevTools,
       defaultSyncDirection: defaultSyncDirection ?? this.defaultSyncDirection,
       schemaVersion: schemaVersion ?? this.schemaVersion,
       migrations: migrations ?? this.migrations,
@@ -390,7 +385,6 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
       changeCacheDuration: changeCacheDuration ?? this.changeCacheDuration,
       defaultSyncOptions: defaultSyncOptions ?? (this.defaultSyncOptions is DatumSyncOptions<E> ? this.defaultSyncOptions as DatumSyncOptions<E> : null),
       maxChangeCacheSize: maxChangeCacheSize ?? this.maxChangeCacheSize,
-      changeCacheCleanupInterval: changeCacheCleanupInterval ?? this.changeCacheCleanupInterval,
       remoteSyncBatchSize: remoteSyncBatchSize ?? this.remoteSyncBatchSize,
       remoteStreamBatchSize: remoteStreamBatchSize ?? this.remoteStreamBatchSize,
       progressEventFrequency: progressEventFrequency ?? this.progressEventFrequency,
@@ -408,70 +402,12 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
       enableDeltaSync: enableDeltaSync ?? this.enableDeltaSync,
       deltaSyncOverlap: deltaSyncOverlap ?? this.deltaSyncOverlap,
       maxQueryCacheSize: maxQueryCacheSize ?? this.maxQueryCacheSize,
-      maxRelationshipQueryCacheSize: maxRelationshipQueryCacheSize ?? this.maxRelationshipQueryCacheSize,
-      maxEntityExistenceCacheSize: maxEntityExistenceCacheSize ?? this.maxEntityExistenceCacheSize,
-      useIsolateSync: useIsolateSync ?? this.useIsolateSync,
       schema: schema ?? (this.schema is DatumSchema<E> ? this.schema as DatumSchema<E> : null),
       autoMigrate: autoMigrate ?? this.autoMigrate,
       autoMigrateDropColumns: autoMigrateDropColumns ?? this.autoMigrateDropColumns,
-    );
-  }
-
-  /// Returns a copy of this config with the callback fields that commonly
-  /// capture unsendable state (`initialUserId`, `onMigrationError`,
-  /// `syncDirectionResolver`) **removed**, re-typed for entity type [E].
-  ///
-  /// Used by the `useIsolateSync` path before sending the config to a
-  /// background isolate. This exists because `copyWith(x: null)` keeps the
-  /// existing value (null means "unchanged"), so the previous sanitization via
-  /// `copyWith` silently left the callbacks in place and `Isolate.run` failed
-  /// whenever they captured unsendable objects.
-  DatumConfig<E> sanitizedForIsolate<E extends DatumEntityInterface>() {
-    return DatumConfig<E>(
-      autoSyncInterval: autoSyncInterval,
-      autoStartSync: autoStartSync,
-      syncTimeout: syncTimeout,
-      defaultConflictResolver: _adaptResolver<E>(),
-      defaultUserSwitchStrategy: defaultUserSwitchStrategy,
-      // Callbacks are cleared: they are not needed inside the sync isolate and
-      // frequently capture unsendable state (auth clients, BuildContexts, …).
-      initialUserId: null,
-      onMigrationError: null,
-      syncDirectionResolver: null,
-      enableLogging: enableLogging,
-      defaultSyncDirection: defaultSyncDirection,
-      schemaVersion: schemaVersion,
-      migrations: migrations,
-      syncExecutionStrategy: syncExecutionStrategy,
-      syncRequestStrategy: syncRequestStrategy,
-      errorRecoveryStrategy: errorRecoveryStrategy,
-      remoteEventDebounceTime: remoteEventDebounceTime,
-      changeCacheDuration: changeCacheDuration,
-      defaultSyncOptions: defaultSyncOptions is DatumSyncOptions<E> ? defaultSyncOptions as DatumSyncOptions<E> : null,
-      maxChangeCacheSize: maxChangeCacheSize,
-      changeCacheCleanupInterval: changeCacheCleanupInterval,
-      remoteSyncBatchSize: remoteSyncBatchSize,
-      remoteStreamBatchSize: remoteStreamBatchSize,
-      progressEventFrequency: progressEventFrequency,
-      logLevel: logLevel,
-      enablePerformanceLogging: enablePerformanceLogging,
-      performanceLogThreshold: performanceLogThreshold,
-      logSamplers: logSamplers,
-      coldStartConfig: coldStartConfig,
-      deleteBehavior: deleteBehavior,
-      excludedSyncUserIds: excludedSyncUserIds,
-      detectRemoteDeletions: detectRemoteDeletions,
-      enableQueryCache: enableQueryCache,
-      enableMetadataHashCache: enableMetadataHashCache,
-      enableDeltaSync: enableDeltaSync,
-      deltaSyncOverlap: deltaSyncOverlap,
-      maxQueryCacheSize: maxQueryCacheSize,
-      maxRelationshipQueryCacheSize: maxRelationshipQueryCacheSize,
-      maxEntityExistenceCacheSize: maxEntityExistenceCacheSize,
-      useIsolateSync: useIsolateSync,
-      schema: schema is DatumSchema<E> ? schema as DatumSchema<E> : null,
-      autoMigrate: autoMigrate,
-      autoMigrateDropColumns: autoMigrateDropColumns,
+      authErrorPolicy: authErrorPolicy ?? this.authErrorPolicy,
+      authState: authState ?? this.authState,
+      syncAfterWriteDelay: syncAfterWriteDelay ?? this.syncAfterWriteDelay,
     );
   }
 
@@ -488,7 +424,12 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
 
   @override
   String toString() {
-    return 'DatumConfig(autoSyncInterval: $autoSyncInterval, autoStartSync: $autoStartSync, syncTimeout: $syncTimeout, defaultConflictResolver: $defaultConflictResolver, defaultUserSwitchStrategy: $defaultUserSwitchStrategy, initialUserId: $initialUserId, enableLogging: $enableLogging, defaultSyncDirection: $defaultSyncDirection, schemaVersion: $schemaVersion, migrations: $migrations, syncExecutionStrategy: $syncExecutionStrategy, onMigrationError: $onMigrationError, syncRequestStrategy: $syncRequestStrategy, errorRecoveryStrategy: $errorRecoveryStrategy, remoteEventDebounceTime: $remoteEventDebounceTime, changeCacheDuration: $changeCacheDuration)';
+    return 'DatumConfig(autoSyncInterval: $autoSyncInterval, autoStartSync: $autoStartSync, syncTimeout: $syncTimeout, defaultConflictResolver: $defaultConflictResolver, defaultUserSwitchStrategy: $defaultUserSwitchStrategy, initialUserId: ${initialUserId == null ? null : '<callback>'}, enableLogging: $enableLogging, defaultSyncDirection: $defaultSyncDirection, schemaVersion: $schemaVersion, migrations: $migrations, syncExecutionStrategy: $syncExecutionStrategy, onMigrationError: $onMigrationError, syncRequestStrategy: $syncRequestStrategy, errorRecoveryStrategy: $errorRecoveryStrategy, remoteEventDebounceTime: $remoteEventDebounceTime, changeCacheDuration: $changeCacheDuration)';
+  }
+
+  /// Applies [signalsDevTools]. Called when the engine starts.
+  void applySignalsDevTools() {
+    if (!signalsDevTools) SignalsObserver.instance = null;
   }
 
   @override
@@ -501,6 +442,7 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
       defaultUserSwitchStrategy,
       initialUserId,
       enableLogging,
+      signalsDevTools,
       defaultSyncDirection,
       schemaVersion,
       migrations,
@@ -512,7 +454,6 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
       changeCacheDuration,
       defaultSyncOptions,
       maxChangeCacheSize,
-      changeCacheCleanupInterval,
       remoteSyncBatchSize,
       remoteStreamBatchSize,
       progressEventFrequency,
@@ -530,12 +471,12 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
       enableDeltaSync,
       deltaSyncOverlap,
       maxQueryCacheSize,
-      maxRelationshipQueryCacheSize,
-      maxEntityExistenceCacheSize,
-      useIsolateSync,
       schema,
       autoMigrate,
       autoMigrateDropColumns,
+      authErrorPolicy,
+      authState,
+      syncAfterWriteDelay,
     ];
   }
 }

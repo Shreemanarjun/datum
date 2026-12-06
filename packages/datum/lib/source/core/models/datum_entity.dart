@@ -1,4 +1,5 @@
 import 'package:datum/source/core/models/vector_clock.dart';
+import 'package:datum/source/core/models/map_diff.dart';
 import 'package:equatable/equatable.dart';
 
 /// The **target for serialization**, allowing different fields to be included
@@ -59,6 +60,14 @@ abstract interface class DatumEntityInterface {
 
   /// Indicates whether this entity supports relationships.
   bool get isRelational;
+
+  /// Keys of the local map (`toDatumMap()`) that never leave this device: a
+  /// draft, a "seen" flag, a cached thumbnail path.
+  ///
+  /// The remote map (`toDatumMap(target: MapTarget.remote)`) must not contain
+  /// them and `diff` must not report them. The engine keeps their values when
+  /// a row arrives from the remote and never queues an upload for them.
+  Set<String> get deviceOnlyFields;
 }
 
 /// The **base sealed class** for all entities managed by the Datum framework.
@@ -225,8 +234,11 @@ mixin DatumEntityMixin implements Equatable, DatumEntityInterface {
 
   /// Computes the **difference** between the current entity state and an
   /// [oldVersion] of the entity.
+  ///
+  /// Defaults to a deep comparison of [toDatumMap] outputs; generated entities
+  /// override it with a field-by-field diff.
   @override
-  Map<String, dynamic>? diff(covariant DatumEntityInterface oldVersion);
+  Map<String, dynamic>? diff(covariant DatumEntityInterface oldVersion) => diffDatumMaps(toDatumMap(target: MapTarget.remote), oldVersion.toDatumMap(target: MapTarget.remote));
 
   /// Merges this entity with [other].
   @override
@@ -236,8 +248,15 @@ mixin DatumEntityMixin implements Equatable, DatumEntityInterface {
   @override
   bool get isRelational => false;
 
+  /// No device-only fields unless the entity names some.
+  @override
+  Set<String> get deviceOnlyFields => const {};
+
   /// Provides the list of properties to be used by the [Equatable] mixin
   /// for value equality checks.
+  ///
+  /// Defaults to the full [toDatumMap] so every field takes part; generated
+  /// entities override it with their field list.
   @override
-  List<Object?> get props => [id, userId, modifiedAt, createdAt, version, isDeleted, vectorClock];
+  List<Object?> get props => [toDatumMap(), vectorClock];
 }

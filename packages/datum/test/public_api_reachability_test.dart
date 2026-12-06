@@ -46,11 +46,12 @@ void main() {
     expect(const CascadeOptions(timeout: Duration(seconds: 5)), isNotNull);
     expect(CascadeSuccess, isNotNull);
     expect(CascadeFailure, isNotNull);
-    expect(CascadeDeleteResult, isNotNull);
+    expect(CascadeResult, isNotNull);
 
     // Sync capabilities and metadata.
     expect(DeltaSyncCapable, isNotNull);
     expect(CursorSyncCapable, isNotNull);
+    expect(PagedReadCapable, isNotNull);
     expect(SchemaFingerprintCapable, isNotNull);
     expect(SqlSchemaCapable, isNotNull);
     expect(DatumSyncEngine.syncCursorKey, '__sync_cursor__');

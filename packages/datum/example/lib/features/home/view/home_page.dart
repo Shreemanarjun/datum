@@ -1,17 +1,22 @@
-import 'package:auto_route/auto_route.dart';
+import 'package:collection/collection.dart';
+import 'package:datum/datum.dart';
+import 'package:example/data/paint/entity/paint_canvas.dart';
+import 'package:example/features/home/view/widgets/home_quick_actions.dart';
+import 'package:example/features/home/view/widgets/home_sync_status_section.dart';
+import 'package:example/features/home/view/widgets/home_welcome_header.dart';
+import 'package:example/features/tasks/data/entities/task.dart';
+import 'package:example/shared/widget/parked_ops_banner.dart';
+import 'package:rxdart/rxdart.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:responsive_framework/responsive_framework.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import 'package:example/features/tasks/presentation/widgets/sync_dashboard_widget.dart';
 
-@RoutePage()
-class HomePage extends ConsumerWidget {
+class HomePage extends StatelessWidget {
   const HomePage({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final user = Supabase.instance.client.auth.currentUser;
     final theme = ShadTheme.of(context);
     final isMobile = ResponsiveBreakpoints.of(context).isMobile;
@@ -40,13 +45,17 @@ class HomePage extends ConsumerWidget {
             padding: const EdgeInsets.all(24),
             sliver: SliverList(
               delegate: SliverChildListDelegate([
-                _buildWelcomeHeader(context, user),
+                HomeWelcomeHeader(email: user?.email),
                 const SizedBox(height: 32),
-                _buildStatsGrid(context, isMobile),
+                if (user != null)
+                  _LiveStats(
+                      key: ValueKey(user.id),
+                      userId: user.id,
+                      isMobile: isMobile),
                 const SizedBox(height: 32),
-                _buildSyncStatusSection(context, user?.id),
+                HomeSyncStatusSection(userId: user?.id),
                 const SizedBox(height: 32),
-                _buildQuickActions(context),
+                const HomeQuickActions(),
               ]),
             ),
           ),
@@ -54,105 +63,83 @@ class HomePage extends ConsumerWidget {
       ),
     );
   }
+}
 
-  Widget _buildWelcomeHeader(BuildContext context, User? user) {
-    final theme = ShadTheme.of(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          'Welcome back, ${user?.email?.split('@').first ?? 'Explorer'}! 👋',
-          style: theme.textTheme.h3,
-        ),
-        const SizedBox(height: 8),
-        Text(
-          'Here is what is happening with your data sync today.',
-          style: theme.textTheme.muted,
-        ),
-      ],
-    );
-  }
+/// Live numbers from the sync engine for [userId], across every synced type.
+class _LiveStats extends StatefulWidget {
+  const _LiveStats({super.key, required this.userId, required this.isMobile});
 
-  Widget _buildStatsGrid(BuildContext context, bool isMobile) {
+  final String userId;
+  final bool isMobile;
+
+  @override
+  State<_LiveStats> createState() => _LiveStatsState();
+}
+
+class _LiveStatsState extends State<_LiveStats> {
+  Stream<int> _total(Stream<int> Function(Type type) each) =>
+      Rx.combineLatestList([for (final type in syncedEntityTypes) each(type)])
+          .map((values) => values.sum);
+
+  late final _pending = _total(
+      (type) => Datum.managerByType(type).watchPendingCount(widget.userId));
+  late final _bytes = _total((type) =>
+      Datum.managerByType(type).watchStorageSize(userId: widget.userId));
+  late final _items = Rx.combineLatest2(
+    Datum.manager<Task>().watchAll(userId: widget.userId),
+    Datum.manager<PaintCanvas>().watchAll(userId: widget.userId),
+    (List<Task> tasks, List<PaintCanvas> canvases) =>
+        (tasks: tasks.length, paintings: canvases.length),
+  );
+
+  static String _size(int bytes) => bytes < 1024 * 1024
+      ? '${(bytes / 1024).toStringAsFixed(1)} KB'
+      : '${(bytes / 1024 / 1024).toStringAsFixed(1)} MB';
+
+  @override
+  Widget build(BuildContext context) {
     return GridView.count(
       shrinkWrap: true,
       physics: const NeverScrollableScrollPhysics(),
-      crossAxisCount: isMobile ? 1 : 3,
+      crossAxisCount: widget.isMobile ? 1 : 3,
       childAspectRatio: 2.5,
       crossAxisSpacing: 16,
       mainAxisSpacing: 16,
       children: [
-        _StatCard(
-          title: 'Total Syncs',
-          value: '1,284',
-          icon: LucideIcons.refreshCw,
-          trend: '+12% from last week',
-          trendPositive: true,
+        StreamBuilder(
+          stream: _pending,
+          builder: (context, snapshot) {
+            final waiting = snapshot.data ?? 0;
+            return _StatCard(
+              title: 'Waiting to upload',
+              value: '$waiting',
+              icon: LucideIcons.cloudUpload,
+              trend: waiting == 0
+                  ? 'Everything is uploaded'
+                  : 'Sent on the next sync',
+              trendPositive: waiting == 0,
+            );
+          },
         ),
-        _StatCard(
-          title: 'Active Nodes',
-          value: '8',
-          icon: LucideIcons.network,
-          trend: 'All systems green',
-          trendPositive: true,
+        StreamBuilder(
+          stream: _items,
+          builder: (context, snapshot) => _StatCard(
+            title: 'Your data',
+            value: '${snapshot.data?.tasks ?? 0} tasks',
+            icon: LucideIcons.layers,
+            trend: '${snapshot.data?.paintings ?? 0} paintings',
+            trendPositive: true,
+          ),
         ),
-        _StatCard(
-          title: 'Storage Used',
-          value: '42.5 MB',
-          icon: LucideIcons.database,
-          trend: '72% of quota',
-          trendPositive: false,
-        ),
-      ],
-    );
-  }
-
-  Widget _buildSyncStatusSection(BuildContext context, String? userId) {
-    if (userId == null) return const SizedBox.shrink();
-    final theme = ShadTheme.of(context);
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Text('Sync Health', style: theme.textTheme.h4),
-            ShadButton.outline(
-              child: const Text('View Logs'),
-              onPressed: () {},
-            ),
-          ],
-        ),
-        const SizedBox(height: 16),
-        SyncDashboardWidget(userId: userId),
-      ],
-    );
-  }
-
-  Widget _buildQuickActions(BuildContext context) {
-    final theme = ShadTheme.of(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text('Quick Actions', style: theme.textTheme.h4),
-        const SizedBox(height: 16),
-        Row(
-          children: [
-            _QuickActionCard(
-              title: 'Add New Task',
-              icon: LucideIcons.plus,
-              onTap: () => AutoTabsRouter.of(context).setActiveIndex(1),
-              color: Colors.blue,
-            ),
-            const SizedBox(width: 16),
-            _QuickActionCard(
-              title: 'Start Drawing',
-              icon: LucideIcons.brush,
-              onTap: () => AutoTabsRouter.of(context).setActiveIndex(2),
-              color: Colors.purple,
-            ),
-          ],
+        StreamBuilder(
+          stream: _bytes,
+          builder: (context, snapshot) => _StatCard(
+            title: 'Stored on this device',
+            value: _size(snapshot.data ?? 0),
+            icon: LucideIcons.database,
+            trend: 'Local copy of your synced data',
+            trendPositive: true,
+          ),
         ),
       ],
     );
@@ -213,43 +200,6 @@ class _StatCard extends StatelessWidget {
             ),
           ),
         ],
-      ),
-    );
-  }
-}
-
-class _QuickActionCard extends StatelessWidget {
-  final String title;
-  final IconData icon;
-  final VoidCallback onTap;
-  final Color color;
-
-  const _QuickActionCard({
-    required this.title,
-    required this.icon,
-    required this.onTap,
-    required this.color,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = ShadTheme.of(context);
-    return Expanded(
-      child: GestureDetector(
-        onTap: onTap,
-        child: ShadCard(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Icon(icon, color: color, size: 32),
-              const SizedBox(height: 16),
-              Text(title,
-                  style:
-                      theme.textTheme.p.copyWith(fontWeight: FontWeight.w600)),
-            ],
-          ),
-        ),
       ),
     );
   }

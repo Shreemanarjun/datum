@@ -4,10 +4,8 @@ import 'dart:async';
 import 'dart:developer';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:talker_flutter/talker_flutter.dart';
-import 'package:example/isolate_logger.dart';
 import 'package:datum/source/utils/datum_logger.dart' as datum_logger;
 
 // coverage:ignore-file
@@ -24,15 +22,8 @@ final talker = TalkerFlutter.init(
   ),
 );
 
-/// Isolate logger that wraps the global talker for cross-isolate logging
-/// This should be accessed carefully to avoid multiple instances
-IsolateLogger? _isolateLogger;
-
-/// Get the global isolate logger, creating it if necessary
-IsolateLogger get isolateLogger {
-  _isolateLogger ??= IsolateLogger(_TalkerDatumLogger(talker));
-  return _isolateLogger!;
-}
+/// Sends Datum's logs to the global [talker].
+final datum_logger.DatumLogger datumLogger = _TalkerDatumLogger(talker);
 
 /// Private class that adapts Talker to DatumLogger interface
 class _TalkerDatumLogger implements datum_logger.DatumLogger {
@@ -175,33 +166,12 @@ class _TalkerDatumLogger implements datum_logger.DatumLogger {
 
     return buffer.toString();
   }
-
-  @override
-  datum_logger.DatumLogger getWorkerLogger() => this;
 }
 
-///This bootstrap function builds widget asynchronusly
-///where builder function used for building your start widget.
-///You can override riverpod providers ,also setup observers
-///or you can put a provider container in parent
-Future<void> bootstrap(
-  FutureOr<Widget> Function() builder, {
-  required ProviderContainer parent,
-}) async {
-  talker.info("Bootstrap called - replacing app widget tree");
+/// Replaces the splash tree with the app built by [builder].
+Future<void> bootstrap(FutureOr<Widget> Function() builder) async {
   FlutterError.onError = (details) {
     log(details.exceptionAsString(), stackTrace: details.stack);
   };
-
-  final child = await builder();
-  talker.info("Builder completed, calling runApp with new widget tree");
-
-  runApp(
-    UncontrolledProviderScope(
-      container: parent,
-      child: child,
-    ),
-  );
-
-  talker.info("runApp completed - app should now show main interface");
+  runApp(await builder());
 }

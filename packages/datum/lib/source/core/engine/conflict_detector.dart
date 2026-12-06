@@ -68,7 +68,8 @@ class DatumConflictDetector<T extends DatumEntityInterface> {
       return null; // One is an ancestor of the other, no conflict.
     }
 
-    // Fallback: If versions differ, it's a sign of independent modification.
+    // Different versions. The engine takes a newer remote row as is when
+    // this device has no unsynced edit of it.
     if (localItem.version != remoteItem.version) {
       return DatumConflictContext(
         userId: userId,
@@ -86,7 +87,12 @@ class DatumConflictDetector<T extends DatumEntityInterface> {
     // carry no vector clocks. Identical re-delivered rows (the bulk of every
     // full pull) short-circuit on the timestamp comparison; the deep map
     // comparison only runs for same-instant ties.
-    if (localItem.modifiedAt != remoteItem.modifiedAt || !const DeepCollectionEquality().equals(localItem.toDatumMap(), remoteItem.toDatumMap())) {
+    // Instants are compared in milliseconds: `==` differs between local and
+    // UTC DateTimes, and local stores may keep only milliseconds.
+    // Device-only fields exist on one side only: they are not compared.
+    final deviceOnly = {...localItem.deviceOnlyFields, ...remoteItem.deviceOnlyFields};
+    Map<String, dynamic> shared(T item) => item.toDatumMap()..removeWhere((key, _) => deviceOnly.contains(key));
+    if (localItem.modifiedAt.millisecondsSinceEpoch != remoteItem.modifiedAt.millisecondsSinceEpoch || !const DeepCollectionEquality().equals(shared(localItem), shared(remoteItem))) {
       return DatumConflictContext(
         userId: userId,
         entityId: localItem.id,

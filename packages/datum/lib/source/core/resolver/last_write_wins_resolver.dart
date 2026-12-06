@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:datum/datum.dart';
+import 'package:datum/source/core/models/conflict_context.dart';
+import 'package:datum/source/core/models/datum_entity.dart';
+import 'package:datum/source/core/resolver/conflict_resolution.dart';
 
 /// A simple conflict resolver that chooses the entity with the later `modifiedAt` timestamp.
 class LastWriteWinsResolver<T extends DatumEntityInterface> implements DatumConflictResolver<T> {
@@ -31,7 +33,7 @@ class LastWriteWinsResolver<T extends DatumEntityInterface> implements DatumConf
       return local.version > remote.version ? DatumConflictResolution.useLocal(local) : DatumConflictResolution.useRemote(remote);
     }
     // If versions are the same, fall back to the most recent modification time.
-    if (local.modifiedAt != remote.modifiedAt) {
+    if (!local.modifiedAt.isAtSameMomentAs(remote.modifiedAt)) {
       return remote.modifiedAt.isAfter(local.modifiedAt) ? DatumConflictResolution.useRemote(remote) : DatumConflictResolution.useLocal(local);
     }
     // Exact (version, modifiedAt) tie with divergent content. The tie must

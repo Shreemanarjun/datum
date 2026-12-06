@@ -23,11 +23,18 @@ analyzer:
 #   exclude:
 #     - path/to/excluded/files/**
 
-# Uncomment the following section to enable or disable additional rules.
-
-# linter:
-#   rules:
-#     camel_case_types: true
+linter:
+  rules:
+    # Dart 3 idioms, as in the other packages.
+    unnecessary_breaks: true
+    use_super_parameters: true
+    use_enums: true
+    unnecessary_late: true
+    unnecessary_library_name: true
+    use_string_in_part_of_directives: true
+    prefer_final_in_for_each: true
+    matching_super_parameters: true
+    combinators_ordering: true
 
 # For controlling Jaspr specific lint rules, we need a slightly different config.
 

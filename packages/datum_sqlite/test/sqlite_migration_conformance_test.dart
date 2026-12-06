@@ -9,23 +9,31 @@ import 'package:sqlite3/sqlite3.dart';
 /// database transaction. Each test gets its own in-memory database, so no
 /// reopenLocal (nothing persists across a relaunch anyway).
 void main() {
-  final databases = <Object, Database>{};
+  late Database db;
+
+  Future<SqliteLocalAdapter<ConformanceEntity>> open(
+    ConformanceEntity Function(Map<String, dynamic> map) fromMap,
+    Map<String, String> columns,
+  ) async {
+    final adapter = SqliteLocalAdapter<ConformanceEntity>(
+      database: db,
+      table: 'conformance_migration',
+      fromMap: fromMap,
+      columns: columns,
+    );
+    await adapter.initialize();
+    return adapter;
+  }
 
   runMigrationConformanceTests(
     name: 'SqliteLocalAdapter',
-    createLocal: () async {
-      final db = sqlite3.openInMemory();
-      final adapter = SqliteLocalAdapter<ConformanceEntity>(
-        database: db,
-        table: 'conformance_migration',
-        fromMap: ConformanceEntity.fromMap,
-        columns: const {'name': 'TEXT', 'value': 'INTEGER'},
-      );
-      databases[adapter] = db;
-      await adapter.initialize();
-      return adapter;
+    createLocal: () {
+      db = sqlite3.openInMemory();
+      return open(ConformanceEntity.fromMap, const {'name': 'TEXT', 'value': 'INTEGER'});
     },
-    destroyLocal: (adapter) async => databases.remove(adapter)?.dispose(),
+    // The updated app declares the columns the suite's update leaves behind.
+    upgradeLocal: (fromMap) => open(fromMap, const {'title': 'TEXT', 'value': 'INTEGER', 'priority': 'INTEGER'}),
+    destroyLocal: (_) async => db.dispose(),
     sqlPath: true,
     table: 'conformance_migration',
   );

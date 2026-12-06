@@ -162,8 +162,12 @@ void main() {
       expect(server.requestLog, isNotEmpty, reason: 'auto-sync must have hit the server while running');
 
       manager.stopAutoSync();
-      // Let any in-flight cycle drain, then observe silence.
-      await Future<void>.delayed(const Duration(milliseconds: 120));
+      // Let any in-flight cycle drain (wait until the log stops growing — a
+      // fixed sleep flakes under parallel test load), then observe silence.
+      for (var last = -1; last != server.requestLog.length;) {
+        last = server.requestLog.length;
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+      }
       server.requestLog.clear();
       await Future<void>.delayed(const Duration(milliseconds: 300));
       expect(server.requestLog, isEmpty, reason: 'a leaked timer would keep hitting the server after stop');
@@ -233,14 +237,12 @@ void main() {
       expect(lastAvg, lessThanOrEqualTo(firstAvg + 1), reason: 'per-cycle request count grew across the soak: $perCycleRequests');
 
       final stats = manager.getCacheStats();
-      expect(stats['entity_existence'], lessThanOrEqualTo(500), reason: 'existence cache must respect its configured bound');
       expect(stats['queries'], 0, reason: 'query cache is off by default and must stay empty');
     });
 
     test('caches respect their configured bounds under pressure', () async {
       final bounded = await newDevice(
         config: const DatumConfig<TestEntity>(
-          maxEntityExistenceCacheSize: 20,
           enableQueryCache: true,
           maxQueryCacheSize: 5,
         ),
@@ -252,10 +254,6 @@ void main() {
       }
       await bounded.synchronize('u1');
 
-      // 60 distinct id reads through a 20-slot existence cache.
-      for (var i = 0; i < 60; i++) {
-        await bounded.read('c-$i', userId: 'u1');
-      }
       // 20 distinct queries through a 5-slot query cache.
       for (var i = 0; i < 20; i++) {
         await bounded.query(
@@ -265,8 +263,7 @@ void main() {
       }
 
       final stats = bounded.getCacheStats();
-      expect(stats['entity_existence'], lessThanOrEqualTo(20), reason: 'LRU must evict, not grow unboundedly');
-      expect(stats['queries'], lessThanOrEqualTo(5));
+      expect(stats['queries'], lessThanOrEqualTo(5), reason: 'LRU must evict, not grow unboundedly');
     });
 
     test('manager lifecycle churn: 12 create→sync→dispose rounds stay clean', () async {

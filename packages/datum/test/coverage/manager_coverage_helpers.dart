@@ -72,6 +72,10 @@ class FlakyLocalAdapter<T extends DatumEntityInterface> extends MockLocalAdapter
     if (throwOnGetPendingOps) throw StateError('pending ops failure (test)');
     return super.getPendingOperations(userId);
   }
+
+  // A sync starts with the count: it fails the same way the queue read does.
+  @override
+  Future<int> getPendingOperationCount(String userId) async => (await getPendingOperations(userId)).length;
 }
 
 /// A local adapter with a test-controlled change stream so errors can be

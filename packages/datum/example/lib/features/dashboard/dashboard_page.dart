@@ -1,46 +1,76 @@
-import 'package:auto_route/auto_route.dart';
-import 'package:example/core/router/router.gr.dart';
+import 'package:example/features/home/view/home_page.dart';
+import 'package:example/features/paint/view/paint_page.dart';
+import 'package:example/features/settings/settings_page.dart';
+import 'package:example/features/tasks/presentation/views/simple_datum_page.dart';
+import 'package:example/shared/widget/parked_ops_banner.dart';
+import 'package:example/shared/widget/sync_timing_strip.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:kaisel/kaisel.dart';
 import 'package:responsive_framework/responsive_framework.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-@RoutePage()
-class DashboardPage extends ConsumerWidget {
+/// The dashboard's tabs; each keeps its own back stack.
+sealed class TabRoute extends KaiselRoute {
+  const TabRoute();
+}
+
+final class OverviewTab extends TabRoute {
+  const OverviewTab();
+}
+
+final class TasksTab extends TabRoute {
+  const TasksTab();
+}
+
+final class PaintTab extends TabRoute {
+  const PaintTab();
+}
+
+final class SettingsTab extends TabRoute {
+  const SettingsTab();
+}
+
+class DashboardPage extends StatelessWidget {
   const DashboardPage({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    return AutoTabsRouter(
-      routes: const [
-        HomeRoute(),
-        SimpleDatumRoute(),
-        PaintRoute(),
-        CounterRoute(),
+  Widget build(BuildContext context) {
+    return KaiselShell<TabRoute>(
+      branchInitials: const [
+        OverviewTab(),
+        TasksTab(),
+        PaintTab(),
+        SettingsTab()
       ],
-      builder: (context, child) {
-        final tabsRouter = AutoTabsRouter.of(context);
+      pageBuilder: (context, route) => switch (route) {
+        OverviewTab() => const HomePage(),
+        TasksTab() => const SimpleDatumPage(),
+        PaintTab() => const PaintPage(),
+        SettingsTab() => const SettingsPage(),
+      },
+      chromeBuilder: (context, activeIndex, child, switchTo) {
         final isMobile = ResponsiveBreakpoints.of(context).isMobile;
-
         return Scaffold(
           body: Row(
             children: [
               if (!isMobile)
-                _Sidebar(
-                  activeIndex: tabsRouter.activeIndex,
-                  onNavItemTapped: tabsRouter.setActiveIndex,
-                ),
+                _Sidebar(activeIndex: activeIndex, onNavItemTapped: switchTo),
               Expanded(
-                child: child,
+                child: Column(
+                  children: [
+                    Expanded(child: child),
+                    if (Supabase.instance.client.auth.currentUser?.id
+                        case final userId?)
+                      ParkedOpsBanner(key: ValueKey(userId), userId: userId),
+                    const SyncTimingStrip(),
+                  ],
+                ),
               ),
             ],
           ),
           bottomNavigationBar: isMobile
-              ? _BottomNav(
-                  activeIndex: tabsRouter.activeIndex,
-                  onNavItemTapped: tabsRouter.setActiveIndex,
-                )
+              ? _BottomNav(activeIndex: activeIndex, onNavItemTapped: switchTo)
               : null,
         );
       },
@@ -122,8 +152,8 @@ class _Sidebar extends StatelessWidget {
                     onTap: () => onNavItemTapped(2),
                   ),
                   _SidebarItem(
-                    label: 'Counter',
-                    icon: LucideIcons.timer,
+                    label: 'Settings',
+                    icon: LucideIcons.settings,
                     isActive: activeIndex == 3,
                     onTap: () => onNavItemTapped(3),
                   ),
@@ -228,7 +258,7 @@ class _BottomNav extends StatelessWidget {
                 onTap: () => onNavItemTapped(2),
               ),
               _BottomNavItem(
-                icon: LucideIcons.timer,
+                icon: LucideIcons.settings,
                 isActive: activeIndex == 3,
                 onTap: () => onNavItemTapped(3),
               ),

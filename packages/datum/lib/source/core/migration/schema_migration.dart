@@ -235,7 +235,8 @@ class SchemaMigration extends Migration {
 
   /// SQL `WHERE` clause (without the keyword) scoping the `UPDATE` statements
   /// generated for the SQL migration path — the SQL counterpart of [where].
-  /// Ignored by the map-based path.
+  /// Ignored by the map-based path. Queued operations are migrated on the SQL
+  /// path only when [where] is given too.
   final String? sqlWhere;
 
   @override

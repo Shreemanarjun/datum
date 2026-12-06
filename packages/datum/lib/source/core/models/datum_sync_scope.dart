@@ -15,6 +15,8 @@ enum DatumSyncTrigger {
 }
 
 /// Defines a scope for a synchronization operation, allowing for partial syncs.
+/// `options.query` becomes one before the engine runs: one code path, and
+/// each scope keeps its own pull state.
 class DatumSyncScope {
   /// A query used to filter the data fetched from the remote source.
   /// The interpretation of this query is up to the `RemoteAdapter` implementation.

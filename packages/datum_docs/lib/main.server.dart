@@ -8,6 +8,7 @@ import 'package:datum_docs/components/cached_github_button.dart';
 import 'package:datum_docs/components/custom_header.dart';
 import 'package:datum_docs/components/custom_image.dart';
 import 'package:datum_docs/components/enhanced_theme_toggle.dart';
+import 'package:datum_docs/datum_version.dart';
 import 'package:jaspr/dom.dart';
 import 'package:jaspr/server.dart';
 import 'package:jaspr_content/components/sidebar.dart';
@@ -95,6 +96,7 @@ void main() {
             title: 'Datum',
             subtitle: "Data, Seamlessly Synced",
             logo: '/images/logo.webp',
+            version: datumVersion,
             includeSearch: true,
             navigationItems: [
               // Enables switching between light and dark mode.
@@ -225,7 +227,7 @@ void main() {
                               fontWeight: FontWeight.w600,
                               letterSpacing: 0.025.em,
                             ),
-                            [Component.text('v1.1.0')],
+                            [Component.text('v$datumVersion')],
                           ),
                           div(
                             styles: Styles(
@@ -248,10 +250,12 @@ void main() {
         ),
         // Landing page: raw-Jaspr hero, no sidebar (frontmatter `layout: home`).
         HomeLayout(
+          version: datumVersion,
           header: CustomHeader(
             title: 'Datum',
             subtitle: "Data, Seamlessly Synced",
             logo: '/images/logo.webp',
+            version: datumVersion,
             includeSearch: true,
             navigationItems: [
               EnhancedThemeToggle(),

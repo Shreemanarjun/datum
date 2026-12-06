@@ -106,11 +106,4 @@ void main() {
       expect(sink.messages, isEmpty);
     });
   });
-
-  group('DatumLogger.getWorkerLogger', () {
-    test('returns the same instance by default', () {
-      final logger = DatumLogger(sink: CollectingLogSink());
-      expect(logger.getWorkerLogger(), same(logger));
-    });
-  });
 }

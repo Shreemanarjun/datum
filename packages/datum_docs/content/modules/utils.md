@@ -159,28 +159,3 @@ print(rolling.value); // 64-character hex digest, comparable to a remote's value
 
 `datumEntityDigest(map)` computes the canonical 32-byte digest of a single serialized entity, with map keys sorted recursively so the digest is independent of key insertion order.
 
-### IsolateHelper
-
-Utility for offloading work to a background isolate on native platforms (no-op fallbacks exist for web).
-
-**Key Members:**
-- `IsolateHelper()`: `const` constructor
-- `computeJsonEncode(Object? object)`: Encodes JSON in a background isolate, returning the encoded string
-- `spawn(entryPoint, message)`: Spawns a long-lived isolate for two-way communication
-- `initialize()` / `dispose()`: Set up and clean up platform-specific resources
-
-**Usage:**
-```dart
-const isolateHelper = IsolateHelper();
-await isolateHelper.initialize();
-
-// Encode a large payload without blocking the UI
-final encoded = await isolateHelper.computeJsonEncode(task.toDatumMap());
-print('Encoded ${encoded.length} characters');
-
-isolateHelper.dispose();
-```
-
-<Info>
-For whole-cycle offloading, set `useIsolateSync: true` in `DatumConfig` — the engine then runs the entire synchronization process in a background isolate (your adapters must be sendable to, or able to re-connect from, another isolate).
-</Info>

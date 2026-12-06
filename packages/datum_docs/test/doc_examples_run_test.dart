@@ -9,7 +9,6 @@
 //   - guides/migrations.md            — the declarative chain as real DDL
 //
 // Run: dart test test/doc_examples_run_test.dart
-import 'package:datum_sqlite/datum_sqlite.dart';
 import 'package:sqlite3/sqlite3.dart' as sqlite;
 import 'package:test/test.dart';
 

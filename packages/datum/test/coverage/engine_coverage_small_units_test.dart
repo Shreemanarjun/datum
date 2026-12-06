@@ -191,23 +191,6 @@ void main() {
       expect(processed.toSet(), {'op0', 'op1', 'op2'});
       expect(lastProgress, 3);
     });
-
-    test('IsolateStrategy runtime instance wraps its delegate and short-circuits on empty input', () async {
-      // ignore: prefer_const_constructors
-      final strategy = IsolateStrategy(SequentialStrategy(), forceIsolateInTest: false);
-      expect(strategy.delegate, isA<SequentialStrategy>());
-      expect(strategy.forceIsolateInTest, isFalse);
-
-      // An empty operation list must return before any isolate is spawned.
-      var called = false;
-      await strategy.execute<TestEntity>(
-        [],
-        (op) async => called = true,
-        () => false,
-        (done, total) {},
-      );
-      expect(called, isFalse);
-    });
   });
 
   group('DatumSyncRequestStrategy', () {

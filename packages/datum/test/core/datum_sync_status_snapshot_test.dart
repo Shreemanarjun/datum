@@ -117,23 +117,47 @@ void main() {
         expect(snapshot1.hashCode, equals(snapshot2.hashCode));
       });
 
-      test('instances with different values are not equal', () {
-        final differentStatus = snapshot1.copyWith(status: DatumSyncStatus.completed);
-        final differentPending = snapshot1.copyWith(pendingOperations: 10);
-        final differentProgress = snapshot1.copyWith(progress: 0.8);
-        final differentHealth = snapshot1.copyWith(
-          health: const DatumHealth(status: DatumSyncHealth.healthy),
-        );
-
-        expect(snapshot1, isNot(equals(differentStatus)));
-        expect(snapshot1, isNot(equals(differentPending)));
-        expect(snapshot1, isNot(equals(differentProgress)));
-        expect(snapshot1, isNot(equals(differentHealth)));
-      });
-
-      test('instances with different error lists are not equal', () {
-        final differentErrors = snapshot1.copyWith(errors: []);
-        expect(snapshot1, isNot(equals(differentErrors)));
+      // The comparison is written by hand (it runs on every status write),
+      // so each field has to be named here: one entry per field.
+      test('instances differ when any one field differs', () {
+        final variants = <String, DatumSyncStatusSnapshot>{
+          'status': snapshot1.copyWith(status: DatumSyncStatus.completed),
+          'pendingOperations': snapshot1.copyWith(pendingOperations: 10),
+          'completedOperations': snapshot1.copyWith(completedOperations: 9),
+          'failedOperations': snapshot1.copyWith(failedOperations: 9),
+          'progress': snapshot1.copyWith(progress: 0.8),
+          'lastStartedAt': snapshot1.copyWith(lastStartedAt: now.add(const Duration(seconds: 1))),
+          'lastCompletedAt': snapshot1.copyWith(lastCompletedAt: now),
+          'errors': snapshot1.copyWith(errors: []),
+          'syncedCount': snapshot1.copyWith(syncedCount: 9),
+          'conflictsResolved': snapshot1.copyWith(conflictsResolved: 9),
+          'health': snapshot1.copyWith(health: const DatumHealth(status: DatumSyncHealth.healthy)),
+          'userId': DatumSyncStatusSnapshot(
+            userId: 'user2',
+            status: snapshot1.status,
+            pendingOperations: 5,
+            completedOperations: 2,
+            failedOperations: 1,
+            progress: 0.4,
+            lastStartedAt: now,
+            errors: errors,
+            syncedCount: 2,
+            conflictsResolved: 1,
+            health: health,
+          ),
+        };
+        expect(variants.keys.where((field) => !'$snapshot1'.contains('$field: ')), isEmpty);
+        expect(variants, hasLength(12), reason: 'a new field needs an entry here and a line in ==');
+        for (final MapEntry(key: field, value: other) in variants.entries) {
+          expect(snapshot1 == other, isFalse, reason: field);
+          expect(other == snapshot1, isFalse, reason: field);
+          expect(snapshot1.hashCode == other.hashCode, isFalse, reason: field);
+        }
+        // Lists are compared by content.
+        final sameErrors = snapshot1.copyWith(errors: [...errors]);
+        expect(snapshot1, sameErrors);
+        expect(snapshot1.hashCode, sameErrors.hashCode);
+        expect(snapshot1 == Object(), isFalse);
       });
     });
 

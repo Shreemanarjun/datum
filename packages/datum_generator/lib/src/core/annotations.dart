@@ -79,7 +79,22 @@ class DatumField {
   /// Example: "%DATA_PROPERTY%.toJson()"
   final String? toGenerator;
 
-  const DatumField({this.name, this.fromGenerator, this.toGenerator});
+  /// Whether the generated `diff` compares this field.
+  ///
+  /// `null` (default): every serialized field is compared except `id`,
+  /// `userId`, `createdAt`, `modifiedAt` and `version`. `false`: the field is
+  /// written on create and ignored by later updates (set-once values).
+  /// `true`: a bookkeeping field counts as a change.
+  final bool? diff;
+
+  /// Keeps the field on this device: it is stored locally, never uploaded,
+  /// and left as it is by rows arriving from the remote.
+  ///
+  /// The field must be nullable: a row first received from the remote has no
+  /// value for it. Fixed-schema local stores need a column for it.
+  final bool deviceOnly;
+
+  const DatumField({this.name, this.fromGenerator, this.toGenerator, this.diff, this.deviceOnly = false});
 }
 
 /// Annotation to define a BelongsTo relationship.

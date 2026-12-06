@@ -131,6 +131,31 @@ print(result.success);
 A failing statement mid-chain rolls back the *entire* chain — schema and
 data — because SQLite's transactions cover DDL.
 
+## Off the UI isolate
+
+`package:sqlite3` calls are synchronous: on the isolate that makes them, a
+commit that waits for the disk is a dropped frame. `IsolatedSqlite` runs the
+database on a worker isolate; `IsolatedSqliteLocalAdapter` takes the
+arguments of `SqliteLocalAdapter` and passes the same conformance kit.
+
+```dart
+Future<IsolatedSqliteLocalAdapter<Task>> openTaskStoreOnAWorker() async {
+  final db = await IsolatedSqlite.open('app.db'); // one worker backs every table
+  final adapter = IsolatedSqliteLocalAdapter<Task>(
+    database: db,
+    table: 'tasks',
+    fromMap: Task.fromMap, // sent to the worker: a static or top-level function
+    columns: {'title': 'TEXT', 'description': 'TEXT', 'isCompleted': 'BOOLEAN', 'priority': 'INTEGER'},
+  );
+  await adapter.initialize();
+  return adapter;
+}
+```
+
+Every call crosses to the worker and back, so writing rows one at a time
+takes longer; what the app gets is an isolate that never waits for the disk.
+Close the worker with `db.close()` when the app shuts down.
+
 ## Crash safety
 
 `datum_sqlite` is certified by the kit's crash-recovery suite against a

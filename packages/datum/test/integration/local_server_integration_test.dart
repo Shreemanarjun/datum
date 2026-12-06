@@ -27,6 +27,7 @@ MockConnectivityChecker _connected() {
   return c;
 }
 
+// Scenarios: sync.http (packages/datum/doc/SYNC_SCENARIOS.md)
 void main() {
   late LocalSyncServer server;
   late HttpRemoteAdapter<TestEntity> remote;
@@ -255,12 +256,34 @@ void main() {
     expect(await manager.getPendingOperations('u1'), isEmpty);
   });
 
-  test('skip fast-path saves wire traffic: no entity fetch on an unchanged sync', () async {
+  test('an unchanged sync on a delta-capable remote is one incremental read, and never misses a write made behind its back', () async {
     await manager.push(item: TestEntity.create('e1', 'u1', 'stable'), userId: 'u1');
     await manager.synchronize('u1');
 
     server.requestLog.clear();
+    server.requestUris.clear();
     final second = await manager.synchronize('u1');
+    expect(second.wasSkipped, isFalse);
+    final reads = server.requestUris.where((u) => u.path == '/entities').toList();
+    expect(reads, hasLength(1));
+    expect(reads.single.queryParameters, contains('modifiedSince'), reason: 'incremental, not a full read');
+    expect(server.requestLog.where((r) => r.startsWith('GET /metadata')), isEmpty, reason: 'the beacon is not consulted');
+
+    // Another writer (a server job, a client killed before it wrote the
+    // metadata beacon) adds a row: the beacon still matches, the row is new.
+    server.seed('u1', TestEntity.create('e2', 'u1', 'written elsewhere').toDatumMap(target: MapTarget.remote));
+    await manager.synchronize('u1');
+    expect((await manager.read('e2', userId: 'u1'))?.name, 'written elsewhere');
+  });
+
+  test('without incremental pulls the metadata beacon decides: an unchanged sync fetches no entities', () async {
+    final device = await newDevice(config: const DatumConfig<TestEntity>(enableDeltaSync: false));
+    addTearDown(device.dispose);
+    await device.push(item: TestEntity.create('e1', 'u1', 'stable'), userId: 'u1');
+    await device.synchronize('u1');
+
+    server.requestLog.clear();
+    final second = await device.synchronize('u1');
     expect(second.wasSkipped, isTrue);
     expect(
       server.requestLog.where((r) => r.startsWith('GET /entities')),
@@ -289,8 +312,12 @@ void main() {
     expect((await manager.read('e1', userId: 'u1'))?.name, 'fine');
   });
 
-  test('401 auth failure is non-retryable: op is dropped by design, error surfaces', () async {
-    await manager.push(item: TestEntity.create('e1', 'u1', 'unauthorized'), userId: 'u1');
+  test('401 pauses sync with the op untouched; signing back in resumes and pushes it', () async {
+    final auth = StreamController<bool>.broadcast();
+    addTearDown(auth.close);
+    final device = await newDevice(config: DatumConfig<TestEntity>(authState: auth.stream));
+    addTearDown(device.dispose);
+    await device.push(item: TestEntity.create('e1', 'u1', 'unauthorized'), userId: 'u1');
 
     server
       ..failStatusCode = 401
@@ -298,16 +325,196 @@ void main() {
       ..remainingFailures = 1;
 
     await expectLater(
+      device.synchronize('u1', options: const DatumSyncOptions(direction: SyncDirection.pushOnly)),
+      throwsA(isA<AuthenticationException>()),
+    );
+
+    // Kept, not parked, and sync is paused until sign-in.
+    expect(await device.getParkedOperations('u1'), isEmpty);
+    expect(await device.getPendingCount('u1'), 1);
+    expect(device.currentStatus.status, DatumSyncStatus.paused);
+    expect(server.storage['u1']?['e1'], isNull);
+
+    final resynced = device.onSyncCompleted.first;
+    auth.add(true);
+    await resynced.timeout(const Duration(seconds: 10));
+    expect(server.storage['u1']?['e1']?['name'], 'unauthorized');
+    expect(await device.getPendingCount('u1'), 0);
+  });
+
+  test('syncAfterWriteDelay: a burst of local writes uploads in one debounced sync, no sync call', () async {
+    final device = await newDevice(config: const DatumConfig<TestEntity>(syncAfterWriteDelay: Duration(milliseconds: 100)));
+    addTearDown(device.dispose);
+    final synced = device.onSyncCompleted.first;
+    for (var i = 0; i < 5; i++) {
+      await device.push(item: TestEntity.create('w$i', 'u1', 'stroke $i'), userId: 'u1');
+    }
+    expect(server.storage['u1']?['w0'], isNull, reason: 'nothing sent before the quiet period');
+    await synced.timeout(const Duration(seconds: 5));
+    expect(server.storage['u1']?.keys, containsAll([for (var i = 0; i < 5; i++) 'w$i']));
+    expect(await device.getPendingCount('u1'), 0);
+
+    // A write the app syncs itself is not synced a second time.
+    final cycles = <DatumSyncCompletedEvent<TestEntity>>[];
+    final subscription = device.onSyncCompleted.listen(cycles.add);
+    addTearDown(subscription.cancel);
+    await device.pushAndSync(item: TestEntity.create('own', 'u1', 'synced by the app'), userId: 'u1');
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect(cycles.where((c) => !c.result.wasSkipped), hasLength(1), reason: 'the debounced sync had nothing left to upload');
+    // Nor when that sync outlasts the quiet period, as on a real network:
+    // the debounced sync lets it finish and then has nothing left to upload.
+    cycles.clear();
+    server.latency = const Duration(milliseconds: 150);
+    await device.pushAndSync(item: TestEntity.create('slow', 'u1', 'on a slow network'), userId: 'u1');
+    server.latency = Duration.zero;
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect(server.storage['u1']?['slow']?['name'], 'on a slow network');
+    expect(cycles.map((c) => (c.result.wasSkipped, c.result.syncedCount)), [(false, 1)], reason: 'one cycle, the one that uploaded the write');
+    // A write made during a sync still gets its own debounced sync.
+    final running = device.synchronize('u1');
+    await device.push(item: TestEntity.create('late', 'u1', 'written during a sync'), userId: 'u1');
+    await running;
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect(server.storage['u1']?['late']?['name'], 'written during a sync');
+
+    // Off by default: the shared manager never syncs on its own.
+    await manager.push(item: TestEntity.create('idle', 'u1', 'x'), userId: 'u1');
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect(server.storage['u1']?['idle'], isNull);
+  });
+
+  test('a device whose first cycle only uploaded still downloads everything older on its first pull', () async {
+    // Rows another device uploaded long before this one first synced.
+    await manager.push(item: TestEntity.create('old1', 'u1', 'from before'), userId: 'u1');
+    await manager.push(item: TestEntity.create('old2', 'u1', 'from before'), userId: 'u1');
+    await manager.synchronize('u1');
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    final device = await newDevice();
+    addTearDown(device.dispose);
+    await device.push(item: TestEntity.create('mine', 'u1', 'new here'), userId: 'u1');
+    await device.synchronize('u1', options: const DatumSyncOptions(direction: SyncDirection.pushOnly));
+    expect((await device.readAll(userId: 'u1')).map((e) => e.id), ['mine']);
+
+    await device.synchronize('u1');
+    expect((await device.readAll(userId: 'u1')).map((e) => e.id).toSet(), {'mine', 'old1', 'old2'});
+  });
+
+  test('a write whose answer is lost is sent again under the same key and applied once', () async {
+    final device = await newDevice(
+      config: DatumConfig<TestEntity>(
+        errorRecoveryStrategy: DatumErrorRecoveryStrategy(shouldRetry: (e) async => e is NetworkException && e.isRetryable, backoffStrategy: const FixedBackoff(delay: Duration(hours: 1))),
+      ),
+    );
+    addTearDown(device.dispose);
+    const push = DatumSyncOptions<TestEntity>(direction: SyncDirection.pushOnly);
+    server.enforceVersions = true;
+    addTearDown(() => server.enforceVersions = false);
+
+    // A create and an edit, each applied by the server but never answered.
+    for (final (step, item) in [
+      ('create', TestEntity.create('e1', 'u1', 'first')),
+      ('edit', TestEntity.create('e1', 'u1', 'second').copyWith(version: 2)),
+    ]) {
+      await device.push(item: item, userId: 'u1');
+      server.loseNextWriteAnswers = 1;
+      await device.synchronize('u1', options: push).then<void>((_) {}, onError: (_) {});
+      expect(server.storage['u1']?['e1']?['name'], item.name, reason: '$step: the server has it');
+      expect(await device.getPendingCount('u1'), 1, reason: '$step: the device cannot know');
+
+      final replayed = server.replayedWrites;
+      await device.synchronize('u1', options: push);
+      expect(server.replayedWrites, replayed + 1, reason: '$step: recognised by its key, not applied again');
+      expect(await device.getPendingCount('u1'), 0);
+      expect(await device.getParkedOperations('u1'), isEmpty, reason: '$step: no stale-version rejection');
+    }
+    expect(server.storage['u1']?['e1']?['version'], 2);
+  });
+
+  test('429 with Retry-After: the op is retried by itself, no sooner than the server asked', () async {
+    final device = await newDevice(
+      config: DatumConfig<TestEntity>(
+        errorRecoveryStrategy: DatumErrorRecoveryStrategy(
+          shouldRetry: (e) async => e is NetworkException && e.isRetryable,
+          backoffStrategy: const FixedBackoff(delay: Duration(milliseconds: 10)),
+        ),
+      ),
+    );
+    addTearDown(device.dispose);
+    await device.push(item: TestEntity.create('e1', 'u1', 'throttled'), userId: 'u1');
+    server
+      ..failStatusCode = 429
+      ..failRetryAfterSeconds = 1
+      ..failMatcher = ((method, path) => method == 'POST')
+      ..remainingFailures = 1;
+    final reasons = <String?>[];
+    final sub = device.onSyncStarted.listen((e) => reasons.add(e.reason));
+    addTearDown(sub.cancel);
+
+    final retried = device.onSyncCompleted.skip(1).first;
+    final watch = Stopwatch()..start();
+    final first = await device.synchronize('u1', options: const DatumSyncOptions(direction: SyncDirection.pushOnly, reason: 'manual'));
+
+    expect(first.retryAfter, const Duration(seconds: 1));
+    expect((await device.getPendingOperations('u1')).single.retryCount, 1);
+    expect(server.storage['u1']?['e1'], isNull);
+
+    await retried.timeout(const Duration(seconds: 5));
+    expect(watch.elapsed, greaterThanOrEqualTo(const Duration(milliseconds: 950)), reason: 'the 10 ms backoff must not undercut Retry-After');
+    expect(server.storage['u1']?['e1']?['name'], 'throttled');
+    expect(await device.getPendingCount('u1'), 0);
+    expect(reasons, ['manual', 'retry']);
+  });
+
+  test('a throttled pull (429 + Retry-After) fails the cycle and is retried once the wait is over', () async {
+    final device = await newDevice();
+    addTearDown(device.dispose);
+    server.seed('u1', TestEntity.create('r1', 'u1', 'remote').toDatumMap(target: MapTarget.remote));
+    server
+      ..failStatusCode = 429
+      ..failRetryAfterSeconds = 1
+      ..failMatcher = ((method, path) => method == 'GET' && path == '/entities')
+      ..remainingFailures = 1;
+
+    final retried = device.onSyncCompleted.first;
+    await expectLater(
+      device.synchronize('u1'),
+      throwsA(isA<NetworkException>().having((e) => e.retryAfter, 'retryAfter', const Duration(seconds: 1))),
+    );
+    expect(await device.read('r1', userId: 'u1'), isNull);
+
+    await retried.timeout(const Duration(seconds: 5));
+    expect((await device.read('r1', userId: 'u1'))?.name, 'remote');
+  });
+
+  test('403 parks the op (never drops it); retry re-arms it', () async {
+    await manager.push(item: TestEntity.create('e1', 'u1', 'forbidden'), userId: 'u1');
+
+    server
+      ..failStatusCode = 403
+      ..failMatcher = ((method, path) => method == 'POST')
+      ..remainingFailures = 1;
+
+    await expectLater(
       manager.synchronize('u1', options: const DatumSyncOptions(direction: SyncDirection.pushOnly)),
       throwsA(isA<NetworkException>().having((e) => e.isRetryable, 'isRetryable', isFalse)),
     );
+    final parked = await manager.getParkedOperations('u1');
+    expect(parked.map((op) => op.entityId), ['e1']);
+    expect(parked.single.parkedError, contains('403'));
 
-    // Documented engine behavior: non-retryable failures dequeue the op
-    // (dead-letter semantics) rather than retry-looping against a rejecting
-    // server. The data is NOT silently gone — it still exists locally.
-    expect(await manager.getPendingOperations('u1'), isEmpty);
-    expect((await manager.read('e1', userId: 'u1'))?.name, 'unauthorized');
+    // Later syncs skip the parked op but still push other entities.
+    await manager.push(item: TestEntity.create('e2', 'u1', 'other'), userId: 'u1');
+    await manager.synchronize('u1', options: const DatumSyncOptions(direction: SyncDirection.pushOnly));
+    expect(server.storage['u1']?['e2'], isNotNull);
     expect(server.storage['u1']?['e1'], isNull);
+
+    expect(await manager.retryParkedOperations('u1'), 1);
+    final result = await manager.synchronize('u1', options: const DatumSyncOptions(direction: SyncDirection.pushOnly));
+    expect(result.failedCount, 0);
+    expect(server.storage['u1']?['e1']?['name'], 'forbidden');
+    expect(await manager.getPendingCount('u1'), 0);
+    expect(await manager.discardParkedOperations('u1'), 0);
   });
 
   test('concurrent synchronize calls serialize: exactly one POST per operation', () async {

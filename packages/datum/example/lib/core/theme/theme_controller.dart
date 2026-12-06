@@ -1,35 +1,67 @@
+import 'dart:async';
+
+import 'package:datum/datum.dart';
+import 'package:example/bootstrap.dart';
+import 'package:example/features/settings/user_settings.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:example/core/local_storage/app_storage_pod.dart';
+import 'package:hive_ce_flutter/hive_flutter.dart';
+import 'package:signals_flutter/signals_flutter.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
-///This provider stores the ThemeModeController
-final themecontrollerProvider =
-    NotifierProvider.autoDispose<ThemeModeController, ThemeMode>(
-  ThemeModeController.new,
-  name: 'themecontrollerProvider',
-);
+const _themeKey = 'theme';
+late Box _themeBox;
+StreamSubscription<UserSettings?>? _accountTheme;
 
-///This controller class used change theme and
-///get the intial theme from storage if its available
-class ThemeModeController extends AutoDisposeNotifier<ThemeMode> {
-  final _themeKey = "theme";
+/// Signed-in account whose settings the theme syncs with; null = local only.
+String? _accountUserId;
 
-  @override
-  ThemeMode build() {
-    final theme = ref.watch(appStorageProvider).get(key: _themeKey);
-    if (theme != null) {
-      if (theme == ThemeMode.light.name) {
-        return ThemeMode.light;
-      } else if (theme == ThemeMode.dark.name) {
-        return ThemeMode.dark;
-      }
-      return ThemeMode.system;
-    }
-    return ThemeMode.system;
+/// Current app theme: cached in the app's Hive box for instant start-up and
+/// synced per account through Datum ([UserSettings]).
+final themeMode = signal(ThemeMode.system);
+
+/// Binds [themeMode] to [box] and loads the stored value. Called during init.
+void bindThemeStorage(Box box) {
+  _themeBox = box;
+  themeMode.value =
+      ThemeMode.values.asNameMap()[box.get(_themeKey)] ?? ThemeMode.system;
+}
+
+/// Follows the signed-in account's [UserSettings], so a theme picked on one
+/// device applies on all of them. Call once Datum is initialized.
+void syncThemeWithAccount() {
+  Supabase.instance.client.auth.onAuthStateChange
+      .map((state) => state.session?.user.id)
+      .distinct()
+      .listen((userId) {
+    _accountUserId = userId;
+    unawaited(_accountTheme?.cancel());
+    _accountTheme = userId == null
+        ? null
+        : Datum.manager<UserSettings>()
+            .watchById(userId, userId: userId)
+            .listen((settings) {
+            if (settings != null) unawaited(_store(settings.themeMode));
+          });
+  });
+}
+
+Future<void> changeTheme(ThemeMode mode) async {
+  await _store(mode);
+  final userId = _accountUserId;
+  if (userId == null) return;
+  try {
+    final current =
+        await Datum.manager<UserSettings>().read(userId, userId: userId);
+    await Datum.instance.pushAndSync(
+        item: current?.withTheme(mode) ?? UserSettings.of(userId, mode),
+        userId: userId);
+  } on Object catch (e) {
+    // Saved locally and queued; it syncs on the next cycle.
+    talker.warning('Theme sync deferred: $e');
   }
+}
 
-  Future<void> changeTheme(ThemeMode theme) async {
-    state = theme;
-    await ref.read(appStorageProvider).put(key: _themeKey, value: theme.name);
-  }
+Future<void> _store(ThemeMode mode) async {
+  themeMode.value = mode;
+  await _themeBox.put(_themeKey, mode.name);
 }

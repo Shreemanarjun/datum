@@ -58,11 +58,34 @@ void main() {
       );
     });
 
-    test('maps auth/cancelled/unknown to UnknownError', () {
-      expect(
-        DatumError.from(const AuthenticationException(message: 'auth')),
-        isA<UnknownError>(),
-      );
+    test('an expired session and a refused user are AuthErrors that say which; a network error keeps its status', () {
+      final expired = DatumError.from(const AuthenticationException(message: 'auth'));
+      final refused = DatumError.from(const AuthorizationException(message: 'no'));
+      expect(expired, isA<AuthError>().having((e) => e.needsSignIn, 'needsSignIn', isTrue).having((e) => e.message, 'message', 'auth'));
+      expect(refused, isA<AuthError>().having((e) => e.needsSignIn, 'needsSignIn', isFalse));
+      expect(expired == refused, isFalse);
+      expect(expired.cause, isA<AuthenticationException>());
+
+      final throttled = DatumError.from(const NetworkException(message: 'slow down', isRetryable: true, statusCode: 429, retryAfter: Duration(seconds: 2)));
+      expect(throttled, isA<NetworkError>().having((e) => e.statusCode, 'statusCode', 429).having((e) => e.isRetryable, 'isRetryable', isTrue));
+      expect(DatumError.from(const NetworkException(message: 'offline')), isA<NetworkError>().having((e) => e.statusCode, 'statusCode', isNull));
+      expect(const NetworkException(message: 'x', statusCode: 500) == const NetworkException(message: 'x', statusCode: 503), isFalse);
+
+      // The switch an app writes is exhaustive without a default.
+      String shown(DatumError error) => switch (error) {
+            NotFoundError() => 'gone',
+            ConflictError() => 'conflict',
+            NetworkError(statusCode: final status) => 'network $status',
+            AuthError(needsSignIn: true) => 'sign in again',
+            AuthError() => 'not allowed',
+            ValidationError() => 'bad input',
+            StorageError() => 'storage',
+            UnknownError() => 'unexpected',
+          };
+      expect([expired, refused, throttled].map(shown), ['sign in again', 'not allowed', 'network 429']);
+    });
+
+    test('maps cancelled to UnknownError', () {
       expect(
         DatumError.from(const CancellationException(message: 'x')),
         isA<UnknownError>(),

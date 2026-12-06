@@ -57,22 +57,10 @@ final sequentialConfig = DatumConfig(
 final parallelConfig = DatumConfig(
   syncExecutionStrategy: ParallelStrategy(batchSize: 10),
 );
-
-// Background isolate processing - run sync in separate thread to avoid UI blocking
-final isolateConfig = DatumConfig(
-  syncExecutionStrategy: IsolateStrategy(SequentialStrategy()),
-);
-
-// Parallel processing in background isolate
-final parallelIsolateConfig = DatumConfig(
-  syncExecutionStrategy: IsolateStrategy(
-    ParallelStrategy(batchSize: 5, failFast: true),
-  ),
-);
 ```
 
 <Info>
-**Performance Tip**: Use `IsolateStrategy` for heavy sync operations to prevent UI freezing. Combine with `ParallelStrategy` for maximum throughput on multi-core devices.
+The engine works on the calling isolate in slices of a few milliseconds and yields between them: a large store is hashed a page at a time. Network calls are asynchronous. To keep storage off that isolate too, use `IsolatedSqliteLocalAdapter` or `IsolatedHiveLocalAdapter`. `ParallelStrategy` uploads several operations at once.
 </Info>
 
 ### Request Strategies
@@ -434,7 +422,7 @@ Force all reactive streams to re-evaluate their data when external state changes
 await manager.refreshStreams();
 
 // This will:
-// - Clear internal caches (query, relationship, entity existence)
+// - Clear the query cache
 // - Force reactive streams to emit fresh data
 // - Ensure streams show the most current data after state changes
 ```
@@ -458,12 +446,10 @@ Streams are automatically refreshed in certain scenarios:
 ```dart
 // Clear specific caches
 manager.clearCaches(); // Clear all caches
-manager.clearRelationshipCacheForType(Task); // Clear relationship caches for Task type
 
 // Get cache statistics
 final stats = manager.getCacheStats();
 print('Query cache size: ${stats['queries']}');
-print('Relationship cache size: ${stats['relationship_queries']}');
 ```
 
 <Warning>

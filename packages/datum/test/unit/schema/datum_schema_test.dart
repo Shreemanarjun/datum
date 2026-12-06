@@ -57,10 +57,21 @@ void main() {
 
     test('missing non-nullable key names entity, field, and reason', () {
       final map = rawTask()..remove('title');
+      Object failure() {
+        try {
+          SchemaTask.schema.decode(map);
+        } on SchemaReadException catch (e) {
+          return e;
+        }
+        return 'decoded';
+      }
+
       expect(
-        () => SchemaTask.schema.decode(map),
-        throwsA(isA<SchemaReadException>().having((e) => e.entity, 'entity', 'schema_tasks').having((e) => e.fieldName, 'fieldName', 'title').having((e) => e.message, 'message', contains('key missing'))),
+        failure(),
+        isA<SchemaReadException>().having((e) => e.entity, 'entity', 'schema_tasks').having((e) => e.fieldName, 'fieldName', 'title').having((e) => e.message, 'message', contains('key missing')),
       );
+      expect(failure(), failure(), reason: 'the same bad row is the same failure');
+      expect(failure(), isNot(SchemaReadException(entity: 'other', fieldName: 'title', expectedType: String)));
     });
 
     test('null for a non-nullable field is distinguished from a missing key', () {

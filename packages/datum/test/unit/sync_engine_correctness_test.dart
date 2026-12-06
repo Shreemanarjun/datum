@@ -20,15 +20,16 @@ library;
 import 'dart:async';
 
 import 'package:datum/datum.dart';
+import 'package:signals_core/signals_core.dart';
 import 'package:mocktail/mocktail.dart';
-import 'package:rxdart/rxdart.dart';
 import 'package:test/test.dart';
 
 import '../mocks/mock_adapters.dart' as functional;
 import '../mocks/mock_connectivity_checker.dart';
 import '../test_utils/test_datum_entity.dart';
+import '../mocks/forward_bulk_writes.dart';
 
-class MockLocalAdapter extends Mock implements LocalAdapter<TestDatumEntity> {}
+class MockLocalAdapter extends Mock with ForwardBulkWrites<TestDatumEntity> implements LocalAdapter<TestDatumEntity> {}
 
 class MockRemoteAdapter extends Mock implements RemoteAdapter<TestDatumEntity> {}
 
@@ -36,7 +37,25 @@ class MockDeltaRemoteAdapter extends Mock implements RemoteAdapter<TestDatumEnti
 
 class MockCursorRemoteAdapter extends Mock implements RemoteAdapter<TestDatumEntity>, CursorSyncCapable<TestDatumEntity> {}
 
-class MockQueueManager extends Mock implements QueueManager<TestDatumEntity> {}
+class MockQueueManager extends Mock implements QueueManager<TestDatumEntity> {
+  // The count and the bulk removal follow `getPending` and `dequeue`, which
+  // the tests stub and verify.
+  @override
+  Future<int> getPendingCount(String userId) async => (await getPending(userId)).length;
+
+  @override
+  int get removed => 0;
+
+  @override
+  Future<List<DatumSyncOperation<TestDatumEntity>>> getPendingPage(String userId, {required int limit, int offset = 0}) async => (await getPending(userId)).skip(offset).toList();
+
+  @override
+  Future<void> dequeueAll(List<String> operationIds) async {
+    for (final id in operationIds) {
+      await dequeue(id);
+    }
+  }
+}
 
 TestDatumEntity entity(String id, {String value = 'v', DateTime? modifiedAt, int version = 1}) => TestDatumEntity(
       id: id,
@@ -89,9 +108,8 @@ void main() {
           config: const DatumConfig(),
           connectivityChecker: connectivity,
           eventController: StreamController<DatumSyncEvent<TestDatumEntity>>.broadcast(),
-          statusSubject: BehaviorSubject.seeded(DatumSyncStatusSnapshot.initial('u1')),
-          metadataSubject: BehaviorSubject.seeded(const DatumSyncMetadata(userId: 'u1')),
-          isolateHelper: const IsolateHelper(),
+          statusSignal: signal(DatumSyncStatusSnapshot.initial('u1')),
+          metadataSignal: signal<DatumSyncMetadata?>(const DatumSyncMetadata(userId: 'u1')),
           localObservers: [],
           globalObservers: [],
           deviceId: 'device-1',
@@ -100,12 +118,12 @@ void main() {
     setUp(() {
       local = MockLocalAdapter();
       queue = MockQueueManager();
+      when(() => queue.revision).thenReturn(0);
       connectivity = MockConnectivityChecker();
       storedMetadata = null;
 
       when(() => connectivity.isConnected).thenAnswer((_) async => true);
       when(() => queue.getPending(any())).thenAnswer((_) async => []);
-      when(() => queue.getPendingCount(any())).thenAnswer((_) async => 0);
       when(() => queue.dequeue(any())).thenAnswer((_) async {});
       when(() => queue.update(any())).thenAnswer((_) async {});
       when(() => local.getSyncMetadata(any())).thenAnswer((_) async => storedMetadata);
@@ -120,21 +138,28 @@ void main() {
       when(() => local.update(any())).thenAnswer((_) async {});
     });
 
-    test('delta watermark comes from remote data, not this device\'s clock', () async {
+    test('delta watermark is the pull start, never a writer clock', () async {
       final remote = MockDeltaRemoteAdapter();
-      final remoteStamp = DateTime.utc(2026, 8, 1, 12);
+      // A writer whose clock runs far ahead must not drag the watermark past
+      // rows other devices write later.
+      final aheadStamp = DateTime.utc(2099);
       when(() => remote.getSyncMetadata(any())).thenAnswer((_) async => null);
       when(() => remote.updateSyncMetadata(any(), any())).thenAnswer((_) async {});
+      when(() => remote.remoteNow()).thenAnswer((_) async => null);
       // First sync: no watermark yet → full pull.
-      when(() => remote.readAll(userId: any(named: 'userId'), scope: any(named: 'scope'))).thenAnswer((_) async => [entity('e1', modifiedAt: remoteStamp)]);
+      when(() => remote.readAll(userId: any(named: 'userId'), scope: any(named: 'scope'))).thenAnswer((_) async => [entity('e1', modifiedAt: aheadStamp)]);
 
       final engine = buildEngine(remote);
+      final before = DateTime.now();
       await engine.synchronize('u1', options: const DatumSyncOptions(direction: SyncDirection.pullOnly));
+      final after = DateTime.now();
 
-      expect(storedMetadata?.serverTimestamp, remoteStamp, reason: 'the watermark must be the newest remote modifiedAt, immune to local clock skew');
+      final stamp = storedMetadata!.serverTimestamp!;
+      expect(stamp.isBefore(before), isFalse);
+      expect(stamp.isAfter(after), isFalse, reason: 'taken when the pull started, not from row modifiedAt');
 
-      // Second sync: the delta pull must start from that data-derived
-      // watermark (minus the configured overlap), not from lastSyncTime.
+      // Second sync: the delta pull starts from that watermark minus the
+      // configured overlap, not from lastSyncTime.
       final since = <DateTime>[];
       when(() => remote.readSince(any(), userId: any(named: 'userId'), scope: any(named: 'scope'))).thenAnswer((invocation) async {
         since.add(invocation.positionalArguments[0] as DateTime);
@@ -142,7 +167,7 @@ void main() {
       });
       await engine.synchronize('u1', options: const DatumSyncOptions(direction: SyncDirection.pullOnly));
 
-      expect(since.single, remoteStamp.subtract(const DatumConfig().deltaSyncOverlap));
+      expect(since.single, stamp.subtract(const DatumConfig().deltaSyncOverlap));
     });
 
     test('a retryable failure blocks later ops for the same entity, not others', () async {
@@ -206,6 +231,72 @@ void main() {
       verify(() => queue.dequeue('op3')).called(1);
       expect(result.failedCount, 0);
     });
+
+    test('an edit sent as a delta is never folded into a bulk upload of full rows', () async {
+      final remote = MockRemoteAdapter();
+      when(() => remote.getSyncMetadata(any())).thenAnswer((_) async => null);
+      when(() => remote.updateSyncMetadata(any(), any())).thenAnswer((_) async {});
+      when(() => remote.readAll(userId: any(named: 'userId'), scope: any(named: 'scope'))).thenAnswer((_) async => []);
+      when(() => remote.patch(id: any(named: 'id'), delta: any(named: 'delta'), userId: any(named: 'userId'))).thenAnswer((i) async => entity(i.namedArguments[#id] as String));
+      when(() => remote.update(any())).thenAnswer((_) async {});
+      when(() => remote.updateAll(any())).thenAnswer((_) async {});
+      // A delta first, then full rows: the delta must stay a patch, or it
+      // would overwrite fields another device changed.
+      when(() => queue.getPending(any())).thenAnswer((_) async => [
+            op('op1', 'e1', DatumOperationType.update).copyWith(delta: {'name': 'renamed'}),
+            op('op2', 'e2', DatumOperationType.update),
+            op('op3', 'e3', DatumOperationType.update),
+            op('op4', 'e4', DatumOperationType.update).copyWith(delta: {'name': 'renamed'}),
+          ]);
+
+      final engine = buildEngine(remote);
+      await engine.synchronize('u1', options: const DatumSyncOptions(direction: SyncDirection.pushOnly));
+
+      final patched = verify(() => remote.patch(id: captureAny(named: 'id'), delta: any(named: 'delta'), userId: any(named: 'userId'))).captured;
+      expect(patched, ['e1', 'e4']);
+      final bulk = verify(() => remote.updateAll(captureAny())).captured.single as List;
+      expect(bulk.map((e) => (e as TestDatumEntity).id), ['e2', 'e3']);
+      verifyNever(() => remote.update(any()));
+    });
+
+    // The bulk calls answer for the whole list, so one bad row fails all of
+    // them; the engine then sends the rows one by one.
+    for (final (kind, type, retryable) in [
+      ('create', DatumOperationType.create, true),
+      ('create', DatumOperationType.create, false),
+      ('update', DatumOperationType.update, true),
+      ('update', DatumOperationType.update, false),
+    ]) {
+      test('a bulk $kind with one row the server ${retryable ? 'cannot take right now' : 'rejects for good'} still uploads the others', () async {
+        final remote = MockRemoteAdapter();
+        final failure = retryable ? const NetworkException(message: 'e2 is busy', statusCode: 503) : const ValidationException(message: 'e2 is invalid');
+        when(() => remote.getSyncMetadata(any())).thenAnswer((_) async => null);
+        when(() => remote.updateSyncMetadata(any(), any())).thenAnswer((_) async {});
+        when(() => remote.readAll(userId: any(named: 'userId'), scope: any(named: 'scope'))).thenAnswer((_) async => []);
+        when(() => remote.createAll(any())).thenThrow(failure);
+        when(() => remote.updateAll(any())).thenThrow(failure);
+        Future<void> one(Invocation invocation) async {
+          if ((invocation.positionalArguments[0] as TestDatumEntity).id == 'e2') throw failure;
+        }
+
+        when(() => remote.create(any())).thenAnswer(one);
+        when(() => remote.update(any())).thenAnswer(one);
+        when(() => queue.getPending(any())).thenAnswer((_) async => [op('op1', 'e1', type), op('op2', 'e2', type), op('op3', 'e3', type)]);
+
+        final engine = buildEngine(remote);
+        final outcome = await Future.sync(() => engine.synchronize('u1', options: const DatumSyncOptions(direction: SyncDirection.pushOnly))).then<Object?>((r) => r.$1, onError: (Object e) => e);
+
+        final sentOneByOne = verify(() => type == DatumOperationType.create ? remote.create(captureAny()) : remote.update(captureAny())).captured;
+        expect(sentOneByOne.map((e) => (e as TestDatumEntity).id), ['e1', 'e2', 'e3'], reason: 'the row after the bad one is still sent');
+        verify(() => queue.dequeue('op1')).called(1);
+        verify(() => queue.dequeue('op3')).called(1);
+        verifyNever(() => queue.dequeue('op2'));
+        // The bad row stays queued: to be retried, or parked for the app.
+        final kept = verify(() => queue.update(captureAny())).captured.cast<DatumSyncOperation<TestDatumEntity>>().single;
+        expect((kept.id, kept.retryCount, kept.isParked), retryable ? ('op2', 1, false) : ('op2', 0, true));
+        if (retryable) expect((outcome as DatumSyncResult).syncedCount, 2);
+      });
+    }
 
     test('a cursor staged by an aborted pull is never persisted by a push-only cycle', () async {
       final remote = MockCursorRemoteAdapter();
@@ -292,6 +383,26 @@ void main() {
       expect((await manager.read('e1', userId: 'u1'))?.value, 'external-edit', reason: 'keying the dedupe cache by entity id alone dropped this change');
     });
   });
+  group('timestamps across time zones', () {
+    // The same instant as a local-time and a UTC DateTime (e.g. written
+    // locally, then read back from Postgres) is unequal under ==.
+    final utc = DateTime.utc(2026, 11, 26, 5, 30);
+    final local = utc.toLocal();
+
+    test('the detector sees no conflict for one instant in two zones', () {
+      expect(DatumConflictDetector<_Stamped>().detect(localItem: _Stamped(local), remoteItem: _Stamped(utc), userId: 'u1'), isNull);
+    });
+
+    test('last-write-wins orders by instant, not zone', () async {
+      final later = entity('e1', value: 'later', modifiedAt: utc.add(const Duration(seconds: 1)));
+      final resolution = await LastWriteWinsResolver<TestDatumEntity>().resolve(
+        local: entity('e1', value: 'earlier', modifiedAt: local),
+        remote: later,
+        context: DatumConflictContext(userId: 'u1', entityId: 'e1', type: DatumConflictType.bothModified, detectedAt: utc),
+      );
+      expect(resolution.resolvedData, later);
+    });
+  });
 }
 
 class _CountingMiddleware extends DatumMiddleware<TestDatumEntity> {
@@ -304,4 +415,27 @@ class _CountingMiddleware extends DatumMiddleware<TestDatumEntity> {
     onTransform();
     return item;
   }
+}
+
+/// Zone-independent serialization (epoch ms), like generated local maps.
+class _Stamped with DatumEntityMixin {
+  _Stamped(this.modifiedAt);
+
+  @override
+  final DateTime modifiedAt;
+  @override
+  String get id => 'e1';
+  @override
+  String get userId => 'u1';
+  @override
+  DateTime get createdAt => modifiedAt;
+  @override
+  int get version => 1;
+  @override
+  bool get isDeleted => false;
+  @override
+  bool? get stringify => true;
+
+  @override
+  Map<String, dynamic> toDatumMap({MapTarget target = MapTarget.local}) => {'id': id, 'modifiedAt': modifiedAt.millisecondsSinceEpoch};
 }

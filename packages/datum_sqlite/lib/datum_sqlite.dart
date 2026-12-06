@@ -5,4 +5,5 @@
 /// migrations via `SqlMigrationExecutor`.
 library;
 
+export 'src/isolated_sqlite.dart';
 export 'src/sqlite_local_adapter.dart';

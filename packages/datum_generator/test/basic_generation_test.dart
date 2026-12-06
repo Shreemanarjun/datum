@@ -25,6 +25,12 @@ class TestEntity extends DatumEntity {
 
   final DateTime customDate;
 
+  @DatumField(diff: false)
+  final int localViews;
+
+  @DatumField(deviceOnly: true)
+  final String? draftNote;
+
   @DatumIgnore()
   final String ignoredField;
 
@@ -39,6 +45,8 @@ class TestEntity extends DatumEntity {
     required this.age,
     required this.customField,
     required this.customDate,
+    this.localViews = 0,
+    this.draftNote,
     this.ignoredField = '',
   });
 }
@@ -78,7 +86,7 @@ void main() {
       expect(output, isNot(contains("'created_at': createdAt,")));
       expect(
         output,
-        contains("map['created_at'] = createdAt.toIso8601String();"),
+        contains("map['created_at'] = createdAt.toUtc().toIso8601String();"),
       );
       expect(
         output,
@@ -94,7 +102,7 @@ void main() {
       expect(
         output,
         containsCode(
-          "'custom_date': target == MapTarget.remote ? customDate.toIso8601String() : customDate.millisecondsSinceEpoch,",
+          "'custom_date': target == MapTarget.remote ? customDate.toUtc().toIso8601String() : customDate.millisecondsSinceEpoch,",
         ),
       );
     });
@@ -121,9 +129,20 @@ void main() {
       expect(output, contains('final old = oldVersion as TestEntity;'));
       expect(output, contains('if (name != old.name)'));
       expect(output, isNot(contains('if (id != old.id)')));
+      // A soft delete / restore pushed as an update must count as a change.
+      expect(output, contains('if (isDeleted != old.isDeleted)'));
+      expect(output, contains("changes['is_deleted'] = isDeleted;"));
+      // @DatumField(diff: false) keeps a field out of deltas but serialized.
+      expect(output, isNot(contains('localViews != old.localViews')));
+      expect(output, contains("'local_views': localViews"));
+      // @DatumField(deviceOnly: true): in the local map only, never in a
+      // delta, and named to the engine so a pull does not wipe it.
+      expect(output, contains("if (target == MapTarget.local) 'draft_note': draftNote,"));
+      expect(output, isNot(contains('draftNote != old.draftNote')));
+      expect(output, contains("static const Set<String> deviceOnlyKeys = {'draft_note'};"));
       expect(
         output,
-        contains("changes['modified_at'] = modifiedAt.toIso8601String();"),
+        contains("changes['modified_at'] = modifiedAt.toUtc().toIso8601String();"),
       );
       expect(output, contains("changes['version'] = version;"));
       expect(output, contains('return changes.isEmpty ? null : changes;'));

@@ -5,7 +5,16 @@ import 'package:collection/collection.dart';
 import 'package:datum/datum.dart';
 import 'package:rxdart/rxdart.dart' show MergeStream, Rx, SwitchMapExtension;
 
-class MockLocalAdapter<T extends DatumEntityInterface> implements LocalAdapter<T> {
+/// In-memory migration history for hand-written test adapters.
+mixin FakeMigrationHistory {
+  final migrationHistory = <MigrationRecord>[];
+
+  Future<List<MigrationRecord>> getMigrationHistory() async => migrationHistory;
+
+  Future<void> recordMigration(MigrationRecord record) async => migrationHistory.add(record);
+}
+
+class MockLocalAdapter<T extends DatumEntityInterface> with FakeMigrationHistory implements LocalAdapter<T> {
   MockLocalAdapter({this.fromJson, this.relatedAdapters});
 
   final Map<String, Map<String, T>> _storage = {};
@@ -184,6 +193,12 @@ class MockLocalAdapter<T extends DatumEntityInterface> implements LocalAdapter<T
     return List.from(_pendingOps[userId] ?? []);
   }
 
+  @override
+  Future<int> getPendingOperationCount(String userId) async => _pendingOps[userId]?.length ?? 0;
+
+  @override
+  Future<List<DatumSyncOperation<T>>> getPendingOperationsPage(String userId, {required int limit, int offset = 0}) async => (await getPendingOperations(userId)).skip(offset).toList();
+
   /// Synchronously gets pending operations for a user. For testing only.
   List<DatumSyncOperation<T>> getPending(String userId) {
     return _pendingOps[userId] ?? [];
@@ -208,6 +223,13 @@ class MockLocalAdapter<T extends DatumEntityInterface> implements LocalAdapter<T
   Future<void> removePendingOperation(String operationId) async {
     for (final ops in _pendingOps.values) {
       ops.removeWhere((op) => op.id == operationId);
+    }
+  }
+
+  @override
+  Future<void> removePendingOperations(List<String> operationIds) async {
+    for (final id in operationIds) {
+      await removePendingOperation(id);
     }
   }
 
@@ -817,7 +839,7 @@ class MockRemoteAdapter<T extends DatumEntityInterface> implements RemoteAdapter
 
     final existing = _remoteStorage[userId ?? '']?[id];
     if (existing == null) {
-      throw Exception('Entity not found for patching in mock remote adapter.');
+      throw const EntityNotFoundException(message: 'Entity not found for patching in mock remote adapter.');
     }
 
     final json = existing.toDatumMap()..addAll(delta);

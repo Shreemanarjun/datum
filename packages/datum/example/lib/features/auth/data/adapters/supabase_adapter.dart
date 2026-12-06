@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:ui';
 
 import 'package:datum/datum.dart';
@@ -8,94 +9,48 @@ import 'package:example/const/secrets.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:recase/recase.dart';
 
-/// Manages retry logic for Supabase realtime subscriptions
+/// Retries a dropped realtime subscription with capped exponential backoff
+/// (1, 2, 4, 8, 16, then every 30 seconds). It never gives up.
 class _SubscriptionRetryManager {
   Timer? _retryTimer;
-  int _retryCount = 0;
-  bool _isRetrying = false;
-  DateTime? _lastRetryTime;
-  int _consecutiveFailures = 0;
+  Timer? _settled;
+  int _attempts = 0;
 
-  static const int maxRetries = 5;
-  static const Duration baseRetryDelay = Duration(seconds: 1);
-
-  bool get isRetrying => _isRetrying;
-  bool get hasFailures => _retryCount > 0 || _consecutiveFailures > 0;
+  bool get hasFailures => _attempts > 0;
 
   void scheduleRetry(
-      String tableName, bool isAuthenticated, VoidCallback retryCallback) {
-    if (_isRetrying || !isAuthenticated) {
-      talker.debug(
-          "Skipping retry: already retrying or not authenticated for table: $tableName");
-      return;
-    }
-
-    _trackFailure();
-
-    if (_retryCount >= maxRetries) {
-      talker.error(
-          "Max retry attempts reached for table: $tableName. Giving up.");
-      return;
-    }
-
-    _isRetrying = true;
-    _retryCount++;
-
-    final delay = _calculateDelay();
+      String tableName, bool isAuthenticated, VoidCallback retry) {
+    if (_retryTimer != null || !isAuthenticated) return;
+    _settled?.cancel();
+    final delay = Duration(seconds: _attempts < 5 ? 1 << _attempts : 30);
+    _attempts++;
     talker.warning(
-        "Scheduling retry attempt $_retryCount for table: $tableName in ${delay.inSeconds} seconds");
-
-    _retryTimer?.cancel();
+        'Realtime for $tableName dropped; retry $_attempts in ${delay.inSeconds}s');
     _retryTimer = Timer(delay, () {
-      if (!isAuthenticated) {
-        talker.debug(
-            "Skipping retry: user not authenticated for table: $tableName");
-        _isRetrying = false;
-        return;
-      }
-
-      talker.info(
-          "Retrying subscription for table: $tableName (attempt $_retryCount)");
-      _isRetrying = false;
-      retryCallback();
+      _retryTimer = null;
+      retry();
     });
   }
 
-  void _trackFailure() {
-    final now = DateTime.now();
-    if (_lastRetryTime != null &&
-        now.difference(_lastRetryTime!).inSeconds < 30) {
-      _consecutiveFailures++;
-    } else {
-      _consecutiveFailures = 1;
-    }
-    _lastRetryTime = now;
-  }
-
-  Duration _calculateDelay() {
-    var delaySeconds =
-        (baseRetryDelay.inSeconds * (1 << (_retryCount - 1))).clamp(1, 30);
-    if (_consecutiveFailures >= 3) {
-      delaySeconds = (delaySeconds * 5).clamp(30, 300);
-    }
-    return Duration(seconds: delaySeconds);
+  /// The feed reports it is subscribed. A server that drops it again at once
+  /// (the table is gone) must not restart the backoff: the failures are
+  /// forgotten only once the feed has stayed up for half a minute.
+  void subscribed() {
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    _settled?.cancel();
+    _settled = Timer(const Duration(seconds: 30), () => _attempts = 0);
   }
 
   void reset() {
-    _retryCount = 0;
-    _isRetrying = false;
-    _retryTimer?.cancel();
-    _retryTimer = null;
-    _consecutiveFailures = 0;
-    _lastRetryTime = null;
+    subscribed();
+    _settled?.cancel();
+    _attempts = 0;
   }
 
-  void dispose() {
-    _retryTimer?.cancel();
-  }
+  void dispose() => reset();
 }
 
-/// Holds state that cannot be sent across isolates
 class _SupabaseAdapterState<T extends DatumEntityInterface> {
   RealtimeChannel? channel;
   StreamController<DatumChangeDetail<T>>? streamController;
@@ -110,7 +65,8 @@ class _SupabaseAdapterState<T extends DatumEntityInterface> {
 }
 
 class SupabaseRemoteAdapter<T extends DatumEntityInterface>
-    extends RemoteAdapter<T> {
+    extends RemoteAdapter<T>
+    with DeltaSyncCapable<T>, GuardedWriteCapable<T>, GuardedBatchWriteCapable<T>, PagedReadCapable<T> {
   final String tableName;
   final T Function(Map<String, dynamic>) fromMap;
   final SupabaseClient? _clientOverride;
@@ -124,8 +80,13 @@ class SupabaseRemoteAdapter<T extends DatumEntityInterface>
   // Static state registry to keep adapter instances sendable
   static final Map<String, _SupabaseAdapterState> _states = {};
 
+  // Per table AND client: two clients (accounts/devices) on one table must not
+  // share a realtime channel, auth flag or change stream.
+  String get _stateKey =>
+      '$tableName#${_clientOverride == null ? 'default' : identityHashCode(_clientOverride)}';
+
   _SupabaseAdapterState<T> get _state {
-    final state = _states[tableName] ??= _SupabaseAdapterState<T>();
+    final state = _states[_stateKey] ??= _SupabaseAdapterState<T>();
     return state as _SupabaseAdapterState<T>;
   }
 
@@ -170,30 +131,110 @@ class SupabaseRemoteAdapter<T extends DatumEntityInterface>
     }
   }
 
+  // One row per (user, entity table): every manager has its own hashes and
+  // counts, so managers never overwrite each other's sync state.
   String get _metadataTableName => 'sync_metadata';
 
   Stream<bool> get authStateStream => _authStateController.stream;
 
-  @override
-  Future<bool> delete(String id, {String? userId}) async {
+  /// Runs a PostgREST call with its failures mapped onto Datum exceptions: a
+  /// missing or expired session is an [AuthenticationException] (sync
+  /// pauses), an RLS rejection an [AuthorizationException] (the write parks).
+  Future<R> _guarded<R>(Future<R> Function() call) async {
+    if (_client.auth.currentSession == null) {
+      throw const AuthenticationException(message: 'No Supabase session');
+    }
     try {
-      final response = await _client
-          .from(tableName)
-          .delete()
-          .eq(
-            'id',
-            id,
-          )
-          .select();
-      return response.isNotEmpty;
+      return await call();
     } on PostgrestException catch (e) {
-      // PGRST116: "Cannot coerce the result to a single JSON object" - means no rows were affected
-      if (e.code == 'PGRST116') {
-        return false;
+      final (:code, :message) = _postgresError(e);
+      final details = e.toJson();
+      if (code == '401' || code.startsWith('PGRST30')) {
+        throw AuthenticationException(message: message, details: details);
+      }
+      if (code == '42501') {
+        throw AuthorizationException(message: message, details: details);
+      }
+      // Class 22 (data) / 23 (integrity): the row itself is rejected.
+      if (code.startsWith('22') || code.startsWith('23')) {
+        throw ValidationException(message: message, details: details);
+      }
+      // A table or column this app version uses is not there (any more).
+      if (const {'PGRST204', 'PGRST205', '42703', '42P01', '42804'}
+          .contains(code)) {
+        throw BadRequestException(
+            message: "The server's '$tableName' table does not match this "
+                'app version: $message',
+            details: details);
       }
       rethrow;
     }
   }
+
+  /// A server row as an entity. A row this app version cannot read (the
+  /// server's columns changed) fails with the table, the row and the cause.
+  T _entity(Map<String, dynamic> row) {
+    try {
+      return fromMap(_toCamelCase(row));
+    } on DatumException {
+      rethrow;
+    } on Object catch (e) {
+      throw SerializationException(
+          message: "This app version cannot read row ${row['id']} of "
+              "'$tableName': $e");
+    }
+  }
+
+  /// The Postgres error inside [e]. PostgREST may deliver it JSON-encoded in
+  /// the message with only the HTTP status as the code.
+  static ({String code, String message}) _postgresError(PostgrestException e) {
+    try {
+      final inner = jsonDecode(e.message);
+      if (inner is Map && inner['code'] is String) {
+        return (code: inner['code'] as String, message: '${inner['message']}');
+      }
+    } on FormatException {
+      // Plain message.
+    }
+    return (code: e.code ?? '', message: e.message);
+  }
+
+  /// Rows changed since [since], by the server-maintained `updated_at`.
+  @override
+  Future<List<T>> readSince(DateTime since,
+          {String? userId, DatumSyncScope? scope}) =>
+      _guarded(() => _pagedRows(() {
+            PostgrestFilterBuilder query = _client
+                .from(tableName)
+                .select()
+                .gt('updated_at', since.toUtc().toIso8601String());
+            if (userId != null) query = query.eq('user_id', userId);
+            for (final condition in scope?.query.filters ?? const []) {
+              query = _applyFilter(query, condition);
+            }
+            return query;
+          }));
+
+  @override
+  Future<bool> delete(String id, {String? userId}) => _guarded(() async {
+        try {
+          final response = await _client
+              .from(tableName)
+              .delete()
+              .eq(
+                'id',
+                id,
+              )
+              .select();
+          return response.isNotEmpty;
+        } on PostgrestException catch (e) {
+          // PGRST116: "Cannot coerce the result to a single JSON object" - means no rows were affected
+          if (e.code == 'PGRST116') {
+            return false;
+          }
+          rethrow;
+        }
+      });
 
   @override
   Future<AdapterHealthStatus> checkHealth() async {
@@ -213,46 +254,55 @@ class SupabaseRemoteAdapter<T extends DatumEntityInterface>
   }
 
   @override
-  Future<List<T>> readAll({String? userId, DatumSyncScope? scope}) async {
-    talker.info(
-        "🔍 [Adapter] readAll called for table: $tableName, userId: $userId");
-    talker.debug("🔍 [Adapter] scope: $scope");
+  Future<List<T>> readAll({String? userId, DatumSyncScope? scope}) =>
+      _guarded(() => _readAll(userId, scope));
 
-    try {
-      PostgrestFilterBuilder queryBuilder = _client.from(tableName).select();
-      talker.debug("🔍 [Adapter] Created query builder for table: $tableName");
+  Future<List<T>> _readAll(String? userId, DatumSyncScope? scope) =>
+      _pagedRows(() => _rowsOf(userId, scope));
 
-      // Apply filters from the sync scope, if provided.
-      if (scope != null) {
-        talker.debug(
-            "🔍 [Adapter] Applying ${scope.query.filters.length} filters");
-        for (final condition in scope.query.filters) {
-          queryBuilder = _applyFilter(queryBuilder, condition);
-          talker.debug("🔍 [Adapter] Applied filter: $condition");
-        }
-      }
+  /// The engine's full read, a page at a time: a first pull of a large
+  /// table is never held as one list.
+  @override
+  Future<({List<T> items, String? nextCursor})> readPage(String? cursor,
+          {String? userId, DatumSyncScope? scope}) =>
+      _guarded(() => _page(() => _rowsOf(userId, scope), cursor));
 
-      talker.debug("🔍 [Adapter] Executing query for table: $tableName");
-      final response = await queryBuilder;
-      talker.info(
-          "✅ [Adapter] Query successful for table: $tableName, response type: ${response.runtimeType}");
-
-      if (response is List<Map<String, dynamic>>) {
-        final items =
-            response.map<T>((json) => fromMap(_toCamelCase(json))).toList();
-        talker.info(
-            "✅ [Adapter] Successfully parsed ${items.length} items from table: $tableName");
-        return items;
-      } else {
-        talker.warning(
-            "⚠️ [Adapter] Unexpected response type for table: $tableName - expected List<Map<String, dynamic>>, got ${response.runtimeType}");
-        return [];
-      }
-    } catch (e, stackTrace) {
-      talker.error(
-          "❌ [Adapter] readAll failed for table: $tableName - $e", stackTrace);
-      rethrow;
+  PostgrestFilterBuilder _rowsOf(String? userId, DatumSyncScope? scope) {
+    PostgrestFilterBuilder query = _client.from(tableName).select();
+    // Row-level security may let a session see more than its own rows
+    // (shared data, a stale session): a sync for one user pulls only theirs.
+    if (userId != null) query = query.eq('user_id', userId);
+    for (final condition in scope?.query.filters ?? const []) {
+      query = _applyFilter(query, condition);
     }
+    return query;
+  }
+
+  /// The rows of [select] after id [after], and the id to go on from:
+  /// PostgREST returns at most `max_rows` (1,000) per request. Keyed by id,
+  /// so a delete cannot shift a page.
+  Future<({List<T> items, String? nextCursor})> _page(
+      PostgrestFilterBuilder Function() select, String? after) async {
+    const size = 1000;
+    var query = select();
+    if (after != null) query = query.gt('id', after);
+    final List batch = await query.order('id', ascending: true).limit(size);
+    final items = await EventLoopBudget()
+        .mapAll(batch, (row) => _entity(row as Map<String, dynamic>));
+    final next = batch.length < size ? null : (batch.last as Map)['id'];
+    return (items: items, nextCursor: next as String?);
+  }
+
+  /// Every row of [select], read page by page.
+  Future<List<T>> _pagedRows(PostgrestFilterBuilder Function() select) async {
+    final rows = <T>[];
+    String? after;
+    do {
+      final page = await _page(select, after);
+      rows.addAll(page.items);
+      after = page.nextCursor;
+    } while (after != null);
+    return rows;
   }
 
   @override
@@ -262,7 +312,7 @@ class SupabaseRemoteAdapter<T extends DatumEntityInterface>
     if (response.length > 1) {
       return null;
     }
-    return fromMap(_toCamelCase(response.first));
+    return _entity(response.first);
   }
 
   @override
@@ -277,6 +327,7 @@ class SupabaseRemoteAdapter<T extends DatumEntityInterface>
           .from(_metadataTableName)
           .select()
           .eq('user_id', userId)
+          .eq('entity_table', tableName)
           .maybeSingle();
 
       talker.info(
@@ -314,54 +365,154 @@ class SupabaseRemoteAdapter<T extends DatumEntityInterface>
   }
 
   @override
-  Future<void> create(T entity) async {
-    final data = _toSnakeCase(entity.toDatumMap(target: MapTarget.remote));
-    // Ensure userId is in the payload
-    data['user_id'] = entity.userId;
-    final response = await _client
+  Future<void> create(T entity) => _guarded(() async {
+        final data = _toSnakeCase(entity.toDatumMap(target: MapTarget.remote));
+        // Ensure userId is in the payload
+        data['user_id'] = entity.userId;
+        final response = await _client
+            .from(tableName)
+            .upsert(data, onConflict: 'id')
+            .select()
+            .maybeSingle();
+        if (response == null) {
+          throw Exception(
+            'Failed to push item: upsert did not return the expected record. Check RLS policies.',
+          );
+        }
+      });
+
+  /// Why a guarded write touched no row: it is gone, or another device
+  /// moved it past [baseVersion].
+  Future<Never> _refused(String id, int baseVersion) async {
+    final row = await _client
         .from(tableName)
-        .upsert(data, onConflict: 'id')
-        .select()
+        .select('version')
+        .eq('id', id)
         .maybeSingle();
-    if (response == null) {
-      throw Exception(
-        'Failed to push item: upsert did not return the expected record. Check RLS policies.',
-      );
+    if (row == null) {
+      throw EntityNotFoundException(
+          message: 'Entity with id $id not found in table $tableName');
     }
+    throw ConflictException(
+        message:
+            'Row $id in $tableName is at version ${row['version']}, past $baseVersion');
   }
+
+  // One statement each: Postgres checks and writes, or does neither.
+  @override
+  Future<Set<String>> createAllIfAbsent(List<T> entities) => _guarded(() async {
+        if (entities.isEmpty) return const {};
+        final rows = [
+          for (final e in entities)
+            _toSnakeCase(e.toDatumMap(target: MapTarget.remote))
+              ..['user_id'] = e.userId
+        ];
+        final created = await _client
+            .from(tableName)
+            .upsert(rows, onConflict: 'id', ignoreDuplicates: true)
+            .select('id');
+        final taken = {for (final e in entities) e.id}
+          ..removeAll(created.map((row) => row['id']));
+        if (taken.isEmpty) return taken;
+        // A taken id this session cannot read is someone else's row.
+        final readable = await _client
+            .from(tableName)
+            .select('id')
+            .inFilter('id', taken.toList());
+        if (readable.length < taken.length) {
+          throw AuthorizationException(
+              message: 'An id is already used by a row of another account '
+                  'in $tableName');
+        }
+        return taken;
+      });
+
+  @override
+  Future<void> patchIfUnchanged({
+    required String id,
+    required Map<String, dynamic> delta,
+    required int baseVersion,
+    String? userId,
+  }) =>
+      _guarded(() async {
+        final written = await _client
+            .from(tableName)
+            .update(_toSnakeCase(delta))
+            .eq('id', id)
+            .lte('version', baseVersion)
+            .select('id');
+        if (written.isEmpty) await _refused(id, baseVersion);
+      });
+
+  /// One call for a batch of edits: `datum_patch_if_unchanged` (see
+  /// supabase/migrations) checks and writes each row in one statement.
+  @override
+  Future<({Set<String> refused, Set<String> missing})> patchAllIfUnchanged(
+          List<GuardedPatch> patches) =>
+      _guarded(() async {
+        final result = await _client.rpc<Map<String, dynamic>>(
+          'datum_patch_if_unchanged',
+          params: {
+            'target': 'public.$tableName',
+            'patches': [
+              for (final p in patches)
+                {'id': p.id, 'base': p.baseVersion, 'delta': _toSnakeCase(p.delta)}
+            ],
+          },
+        );
+        Set<String> ids(String key) => {...(result[key] as List).cast<String>()};
+        return (refused: ids('refused'), missing: ids('missing'));
+      });
+
+  @override
+  Future<void> deleteIfUnchanged(
+    String id, {
+    required int baseVersion,
+    String? userId,
+  }) =>
+      _guarded(() async {
+        final deleted = await _client
+            .from(tableName)
+            .delete()
+            .eq('id', id)
+            .lte('version', baseVersion)
+            .select('id');
+        if (deleted.isEmpty) await _refused(id, baseVersion);
+      });
 
   @override
   Future<T> patch({
     required String id,
     required Map<String, dynamic> delta,
     String? userId,
-  }) async {
-    try {
-      final snakeCaseDelta = _toSnakeCase(delta);
-      final response = await _client
-          .from(tableName)
-          .update(snakeCaseDelta)
-          .eq('id', id)
-          .select()
-          .maybeSingle();
-      if (response == null) {
-        throw EntityNotFoundException(
-          message:
-              'Failed to patch item: record not found or RLS policy prevented selection.',
-        );
-      }
-      return fromMap(_toCamelCase(response));
-    } on PostgrestException catch (e) {
-      // PGRST116: "Cannot coerce the result to a single JSON object" - means no rows were affected
-      if (e.code == 'PGRST116') {
-        throw EntityNotFoundException(
-          message:
-              'Entity with id $id not found in table $tableName during patch operation',
-        );
-      }
-      rethrow;
-    }
-  }
+  }) =>
+      _guarded(() async {
+        try {
+          final snakeCaseDelta = _toSnakeCase(delta);
+          final response = await _client
+              .from(tableName)
+              .update(snakeCaseDelta)
+              .eq('id', id)
+              .select()
+              .maybeSingle();
+          if (response == null) {
+            throw EntityNotFoundException(
+              message:
+                  'Failed to patch item: record not found or RLS policy prevented selection.',
+            );
+          }
+          return _entity(response);
+        } on PostgrestException catch (e) {
+          // PGRST116: "Cannot coerce the result to a single JSON object" - means no rows were affected
+          if (e.code == 'PGRST116') {
+            throw EntityNotFoundException(
+              message:
+                  'Entity with id $id not found in table $tableName during patch operation',
+            );
+          }
+          rethrow;
+        }
+      });
 
   @override
   Stream<List<T>>? watchAll({String? userId, DatumSyncScope? scope}) {
@@ -682,9 +833,12 @@ class SupabaseRemoteAdapter<T extends DatumEntityInterface>
         .debug("Updating sync metadata for user: $userId with data: $metadata");
     final data = _toSnakeCase(metadata.toMap());
     data['user_id'] = userId;
+    data['entity_table'] = tableName;
 
     try {
-      await _client.from(_metadataTableName).upsert(data);
+      await _client
+          .from(_metadataTableName)
+          .upsert(data, onConflict: 'user_id,entity_table');
     } catch (e) {
       // Handle RLS policy violations gracefully
       if (e is PostgrestException && e.code == '42501') {
@@ -723,6 +877,9 @@ class SupabaseRemoteAdapter<T extends DatumEntityInterface>
       // Don't attempt subscription if not authenticated - let auth monitoring handle it
       return;
     }
+    // Called from several places; a second channel on the same topic would
+    // close the first one.
+    if (_channel != null) return;
 
     try {
       talker.debug("Creating realtime channel for table: $tableName");
@@ -767,7 +924,14 @@ class SupabaseRemoteAdapter<T extends DatumEntityInterface>
               if (type != null && record != null) {
                 talker.debug(
                     'Processing change of type $type for record: $record in table: $tableName');
-                final item = fromMap(_toCamelCase(record));
+                final T item;
+                try {
+                  item = _entity(record);
+                } on DatumException catch (e) {
+                  // The next pull reports it; a live event has no caller to tell.
+                  talker.error('Live change dropped: ${e.message}');
+                  return;
+                }
                 // When a delete event comes from Supabase, the oldRecord might only
                 // contain the ID. If the userId is missing, we assume the change
                 // belongs to the currently authenticated user.
@@ -798,8 +962,11 @@ class SupabaseRemoteAdapter<T extends DatumEntityInterface>
           );
 
       talker.debug("Subscribing to channel for table: $tableName");
-      _channel?.subscribe(
+      final channel = _channel;
+      channel?.subscribe(
         (status, error) {
+          // Ignore late events from a channel that was replaced or removed.
+          if (!identical(channel, _channel)) return;
           talker.info(
               "Channel subscription status for table '$tableName': $status");
           if (error != null) {
@@ -878,7 +1045,11 @@ class SupabaseRemoteAdapter<T extends DatumEntityInterface>
   }
 
   Future<void> clearSyncMetadata(String userId) async {
-    await _client.from(_metadataTableName).delete().eq('user_id', userId);
+    await _client
+        .from(_metadataTableName)
+        .delete()
+        .eq('user_id', userId)
+        .eq('entity_table', tableName);
   }
 
   // Authentication monitoring methods
@@ -935,53 +1106,43 @@ class SupabaseRemoteAdapter<T extends DatumEntityInterface>
 
   // Subscription management
   void _handleSubscriptionError() {
+    // Drop the dead channel so the retry builds a fresh one.
+    final dead = _channel;
+    _channel = null;
+    if (dead != null) unawaited(_client.removeChannel(dead));
     _retryManager.scheduleRetry(
         tableName, _isAuthenticated, _subscribeToChanges);
   }
 
   void _onSubscriptionRestored() {
     final hadFailures = _retryManager.hasFailures;
-    _retryManager.reset();
+    _retryManager.subscribed();
 
     if (hadFailures) {
       talker.info(
-          "Subscription restored for table: $tableName after failures. Triggering full sync to catch missed updates.");
-      _triggerFullSyncAfterRestoration();
+          "Subscription restored for table: $tableName after failures. Pulling what was missed.");
+      unawaited(_catchUpAfterRestoration());
     } else {
       talker.debug(
           "Subscription restored for table: $tableName (no failures detected)");
     }
   }
 
-  void _triggerFullSyncAfterRestoration() async {
+  /// Changes made while the feed was down were never delivered: pull them.
+  Future<void> _catchUpAfterRestoration() async {
+    final userId = _client.auth.currentUser?.id;
+    if (userId == null || !Datum.isInitialized) return;
     try {
-      final currentUser = _client.auth.currentUser;
-      if (currentUser == null) {
-        talker.debug(
-            "No authenticated user found, skipping restoration sync for table: $tableName");
-        return;
-      }
-
-      // Check if Datum is initialized before attempting sync
-      if (!Datum.isInitialized) {
-        talker.debug(
-            "Datum not initialized yet, skipping restoration sync for table: $tableName");
-        return;
-      }
-
       await Datum.manager<T>().synchronize(
-        currentUser.id,
+        userId,
         options: DatumSyncOptions<T>(
-          forceFullSync: true,
           direction: SyncDirection.pullOnly,
+          reason: 'realtime-restored',
         ),
       );
-
-      talker.info(
-          "Successfully completed restoration sync for table: $tableName");
     } catch (e, stackTrace) {
       talker.error(
-          "Failed to perform restoration sync for table: $tableName: $e",
+          'Catch-up after realtime restoration failed for $tableName: $e',
           stackTrace);
     }
   }
@@ -993,6 +1154,8 @@ class SupabaseRemoteAdapter<T extends DatumEntityInterface>
     await _streamController?.close();
     await _stopAuthMonitoring();
     await _authStateController.close();
+    // Closed controllers must not be handed to the next adapter for this key.
+    _states.remove(_stateKey);
     return super.dispose();
   }
 
@@ -1048,44 +1211,45 @@ class SupabaseRemoteAdapter<T extends DatumEntityInterface>
 
     final response = await queryBuilder;
 
-    return response.map<T>((json) => fromMap(_toCamelCase(json))).toList();
+    return response.map<T>(_entity).toList();
   }
 
   @override
-  Future<void> update(T entity) async {
-    // The sync engine calls `update` for full-data updates.
-    // We can use `upsert` to handle both creating and replacing the entity.
-    final data = _toSnakeCase(entity.toDatumMap(target: MapTarget.remote));
-    data['user_id'] = entity.userId;
-    try {
-      await _client.from(tableName).upsert(data, onConflict: 'id');
-    } catch (e, stack) {
-      talker.error('❌ [Adapter] update failed for table: $tableName', e, stack);
-      rethrow;
-    }
-  }
+  Future<void> update(T entity) => _guarded(() async {
+        // `upsert` both creates and replaces the entity.
+        final data = _toSnakeCase(entity.toDatumMap(target: MapTarget.remote));
+        data['user_id'] = entity.userId;
+        try {
+          await _client.from(tableName).upsert(data, onConflict: 'id');
+        } catch (e, stack) {
+          talker.error(
+              '❌ [Adapter] update failed for table: $tableName', e, stack);
+          rethrow;
+        }
+      });
 
   @override
-  Future<void> createAll(List<T> entities) async {
-    if (entities.isEmpty) return;
-    talker.info("Batch creating ${entities.length} items in $tableName");
+  Future<void> createAll(List<T> entities) => _guarded(() async {
+        if (entities.isEmpty) return;
+        talker.info("Batch creating ${entities.length} items in $tableName");
 
-    final data = entities.map((e) {
-      final map = _toSnakeCase(e.toDatumMap(target: MapTarget.remote));
-      map['user_id'] = e.userId;
-      return map;
-    }).toList();
+        final data = entities.map((e) {
+          final map = _toSnakeCase(e.toDatumMap(target: MapTarget.remote));
+          map['user_id'] = e.userId;
+          return map;
+        }).toList();
 
-    try {
-      // Use efficient batch upsert
-      await _client.from(tableName).upsert(data, onConflict: 'id');
-      talker.info("✅ [Adapter] Batch create successful for table: $tableName");
-    } catch (e, stack) {
-      talker.error(
-          "❌ [Adapter] createAll failed for table: $tableName", e, stack);
-      rethrow;
-    }
-  }
+        try {
+          // Use efficient batch upsert
+          await _client.from(tableName).upsert(data, onConflict: 'id');
+          talker.info(
+              "✅ [Adapter] Batch create successful for table: $tableName");
+        } catch (e, stack) {
+          talker.error(
+              "❌ [Adapter] createAll failed for table: $tableName", e, stack);
+          rethrow;
+        }
+      });
 
   @override
   Future<void> updateAll(List<T> entities) async {
@@ -1094,19 +1258,21 @@ class SupabaseRemoteAdapter<T extends DatumEntityInterface>
   }
 
   @override
-  Future<void> deleteAll(List<String> ids, {String? userId}) async {
-    if (ids.isEmpty) return;
-    talker.info("Batch deleting ${ids.length} items from $tableName");
+  Future<void> deleteAll(List<String> ids, {String? userId}) =>
+      _guarded(() async {
+        if (ids.isEmpty) return;
+        talker.info("Batch deleting ${ids.length} items from $tableName");
 
-    try {
-      await _client.from(tableName).delete().inFilter('id', ids);
-      talker.info("✅ [Adapter] Batch delete successful for table: $tableName");
-    } catch (e, stack) {
-      talker.error(
-          "❌ [Adapter] deleteAll failed for table: $tableName", e, stack);
-      rethrow;
-    }
-  }
+        try {
+          await _client.from(tableName).delete().inFilter('id', ids);
+          talker.info(
+              "✅ [Adapter] Batch delete successful for table: $tableName");
+        } catch (e, stack) {
+          talker.error(
+              "❌ [Adapter] deleteAll failed for table: $tableName", e, stack);
+          rethrow;
+        }
+      });
 
   PostgrestFilterBuilder _applyFilter(
     PostgrestFilterBuilder builder,

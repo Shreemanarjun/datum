@@ -8,7 +8,10 @@ import 'package:jaspr_content/jaspr_content.dart';
 /// Selected per page with `layout: home` in frontmatter; docs pages keep
 /// [ResponsiveDocsLayout] (the default).
 class HomeLayout extends PageLayoutBase {
-  const HomeLayout({this.header});
+  const HomeLayout({this.header, required this.version});
+
+  /// The datum version shown in the hero badge.
+  final String version;
 
   /// Shared site header (nav parity with the docs pages).
   final Component? header;
@@ -37,10 +40,10 @@ class HomeLayout extends PageLayoutBase {
         Component.text(', one type-safe API.'),
       ]),
       div(classes: 'home-hero-badges', [
-        span(classes: 'home-badge', [Component.text('v1.1.0')]),
+        span(classes: 'home-badge', [Component.text('v$version')]),
         span(classes: 'home-badge', [Component.text('MIT licensed')]),
         span(classes: 'home-badge', [Component.text('Pure client library')]),
-        span(classes: 'home-badge', [Component.text('100% test coverage')]),
+        span(classes: 'home-badge', [Component.text('100% line coverage')]),
       ]),
       div(classes: 'home-hero-ctas', [
         a(classes: 'cta primary', href: '/getting_started/quick_start', [Component.text('Get started')]),

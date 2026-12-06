@@ -1,11 +1,11 @@
 import 'dart:async';
 
 import 'package:datum/source/config/datum_config.dart';
-import 'package:datum/source/core/engine/datum_core.dart';
+import 'package:datum/source/core/facade/datum_core.dart';
 import 'package:datum/source/core/models/datum_operation.dart';
-import 'package:datum/source/core/models/datum_registration.dart';
+import 'package:datum/source/core/facade/datum_registration.dart';
 import 'package:datum/source/core/sync/datum_sync_execution_strategy.dart';
-import 'package:datum/source/core/manager/datum_sync_request_strategy.dart';
+import 'package:datum/source/core/sync/datum_sync_request_strategy.dart';
 import 'package:test/test.dart';
 import 'package:mocktail/mocktail.dart';
 
@@ -13,6 +13,7 @@ import '../mocks/mock_adapters.dart';
 import '../mocks/mock_connectivity_checker.dart';
 import '../mocks/test_entity.dart';
 
+// Scenarios: sync.reconnect (packages/datum/doc/SYNC_SCENARIOS.md)
 void main() {
   late MockConnectivityChecker connectivityChecker;
   late MockLocalAdapter<TestEntity> localAdapter;
@@ -135,7 +136,9 @@ void main() {
 
       final pendingOps = await Datum.manager<TestEntity>().getPendingOperations(userId);
       expect(pendingOps.length, 2);
-      expect(pendingOps.any((op) => op.type == DatumOperationType.delete), true);
+      // A soft delete syncs as its tombstone (an update carrying isDeleted).
+      expect(pendingOps.last.type, DatumOperationType.update);
+      expect(pendingOps.last.data?.isDeleted, isTrue);
     });
 
     test('syncs successfully when online - connectivity restoration triggers sync', () async {
@@ -191,6 +194,40 @@ void main() {
       // Verify pending operations are cleared
       pendingCount = await Datum.manager<TestEntity>().getPendingCount(userId);
       expect(pendingCount, 0);
+    });
+
+    test('connectivity restoration catches up a user kept in sync who has nothing to upload', () async {
+      final connectivityController = StreamController<bool>();
+      when(() => connectivityChecker.onStatusChange).thenAnswer((_) => connectivityController.stream);
+      when(() => connectivityChecker.isConnected).thenAnswer((_) async => true);
+      remoteAdapter.isConnectedValue = true;
+
+      final result = await Datum.initialize(
+        config: config,
+        connectivityChecker: connectivityChecker,
+        registrations: [
+          DatumRegistration<TestEntity>(localAdapter: localAdapter, remoteAdapter: remoteAdapter),
+        ],
+      );
+      expect(result.isSuccess(), true);
+
+      // The app keeps this user in sync; the device has no local changes.
+      const active = 'user1', idle = 'user2';
+      Datum.instance.startAutoSync(active);
+      // While the device was offline, other devices wrote to the remote.
+      remoteAdapter.addRemoteItem(active, TestEntity.create('made-elsewhere', active, 'Missed while offline'));
+      remoteAdapter.addRemoteItem(idle, TestEntity.create('not-mine-to-fetch', idle, 'Other user'));
+      expect(await Datum.manager<TestEntity>().read('made-elsewhere', userId: active), isNull);
+
+      connectivityController.add(true);
+      await Future.delayed(const Duration(milliseconds: 100));
+
+      expect(
+        (await Datum.manager<TestEntity>().read('made-elsewhere', userId: active))?.name,
+        'Missed while offline',
+        reason: 'without this, the device shows old data until its next local change',
+      );
+      expect(await Datum.manager<TestEntity>().read('not-mine-to-fetch', userId: idle), isNull, reason: 'a user that is neither active nor has pending changes is left alone');
     });
 
     test('syncs successfully when online - multiple users with pending operations', () async {
@@ -316,18 +353,15 @@ void main() {
       expect(firstLocalItem.name, 'Updated Name');
       expect(firstLocalItem.isDeleted, false);
 
-      // After the remote confirmed the deletion (via its change stream), the
-      // local tombstone is cleaned up too — the entity is gone everywhere.
+      // The soft delete synced as a tombstone, so other devices see it too.
       final withTombstones = await Datum.manager<TestEntity>().readAll(userId: userId, includeDeleted: true);
-      expect(withTombstones.length, 1);
-      expect(withTombstones.single.id, 'mixed-test-entity');
+      expect(withTombstones.map((e) => e.id).toSet(), {'mixed-test-entity', 'mixed-test-entity-2'});
 
-      // Verify remote state matches the intended operations
-      final remoteItems = await remoteAdapter.readAll(userId: userId);
-      expect(remoteItems.length, 1); // Only the first item should be on remote
-      expect(remoteItems.first.id, 'mixed-test-entity');
-      expect(remoteItems.first.name, 'Updated Name');
-      expect(remoteItems.first.isDeleted, false);
+      final remoteItems = {for (final e in await remoteAdapter.readAll(userId: userId)) e.id: e};
+      expect(remoteItems.keys.toSet(), {'mixed-test-entity', 'mixed-test-entity-2'});
+      expect(remoteItems['mixed-test-entity']!.name, 'Updated Name');
+      expect(remoteItems['mixed-test-entity']!.isDeleted, false);
+      expect(remoteItems['mixed-test-entity-2']!.isDeleted, true);
 
       // Verify pending operations are cleared
       final finalPendingCount = await Datum.manager<TestEntity>().getPendingCount(userId);

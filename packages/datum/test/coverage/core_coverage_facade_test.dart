@@ -134,9 +134,9 @@ void main() {
       expect(result.errors, contains(contains('does not exist')));
     });
 
-    test('deleteCascade returns a fluent builder bound to the entity manager', () {
-      final builder = datum.deleteCascade<TestEntity>('some-id');
-      expect(builder, isA<CascadeDeleteBuilder<TestEntity>>());
+    test('cascadeDelete forwards its options to the entity manager', () async {
+      final result = await datum.cascadeDelete<TestEntity>(id: 'some-id', userId: 'u1', options: CascadeOptions(cancellationToken: CancellationToken()..cancel()));
+      expect((result as CascadeFailure<TestEntity>).error.code, 'CANCELLED');
     });
 
     test('concurrent global synchronize is skipped and observers are notified', () async {

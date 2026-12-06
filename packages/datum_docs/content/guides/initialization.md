@@ -205,7 +205,7 @@ Watch for changes globally:
 final allTasksStream = Datum.instance.watchAll<Task>(userId: 'user-123');
 
 // Watch specific task
-final singleTaskStream = Datum.instance.watchById<Task>('task-1', 'user-123');
+final singleTaskStream = Datum.instance.watchById<Task>('task-1', userId: 'user-123');
 
 // Watch with pagination
 final paginatedStream = Datum.instance.watchAllPaginated<Task>(

@@ -1,3 +1,10 @@
+## 2.0.0
+
+- `@DatumField(deviceOnly: true)`: kept in the local map only; the field must be nullable.
+- `@DatumField(diff: false)` makes a field set-once; `diff: true` makes a bookkeeping field count as a change.
+- **Behavior change:** remote and diff `DateTime` values serialize as UTC.
+- Fix: generated `datumDiff` ignored `isDeleted`.
+
 ## 1.1.0
 
 - **Mixin generation is now the default**: `generateMixin` defaults to `true`, so generated code produces a `_$<Entity>DatumMixin` you mix into your entity instead of requiring manual method wiring. Set `generateMixin: false` to opt out.

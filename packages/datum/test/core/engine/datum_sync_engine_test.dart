@@ -1,15 +1,16 @@
 import 'dart:async';
 
 import 'package:datum/datum.dart';
+import 'package:signals_core/signals_core.dart';
 import 'package:mocktail/mocktail.dart';
-import 'package:rxdart/rxdart.dart';
 import 'package:test/test.dart';
 
 import '../../mocks/mock_connectivity_checker.dart';
 import '../../mocks/test_entity.dart';
+import '../../mocks/forward_bulk_writes.dart';
 
 // Mock classes for testing
-class MockLocalAdapter<T extends DatumEntityInterface> extends Mock implements LocalAdapter<T> {}
+class MockLocalAdapter<T extends DatumEntityInterface> extends Mock with ForwardBulkWrites<T> implements LocalAdapter<T> {}
 
 class MockRemoteAdapter<T extends DatumEntityInterface> extends Mock implements RemoteAdapter<T> {}
 
@@ -53,16 +54,16 @@ void main() {
   late QueueManager<TestEntity> queueManager;
   late DatumSyncEngine<TestEntity> syncEngine;
   late StreamController<DatumSyncEvent<TestEntity>> eventController;
-  late BehaviorSubject<DatumSyncStatusSnapshot> statusSubject;
-  late BehaviorSubject<DatumSyncMetadata> metadataSubject;
+  late Signal<DatumSyncStatusSnapshot> statusSubject;
+  late Signal<DatumSyncMetadata?> metadataSubject;
 
   setUp(() async {
     localAdapter = MockLocalAdapter<TestEntity>();
     remoteAdapter = MockRemoteAdapter<TestEntity>();
     connectivityChecker = MockConnectivityChecker();
     eventController = StreamController<DatumSyncEvent<TestEntity>>.broadcast();
-    statusSubject = BehaviorSubject.seeded(DatumSyncStatusSnapshot.initial('test_user'));
-    metadataSubject = BehaviorSubject<DatumSyncMetadata>();
+    statusSubject = signal(DatumSyncStatusSnapshot.initial('test_user'));
+    metadataSubject = signal<DatumSyncMetadata?>(null);
 
     when(() => connectivityChecker.isConnected).thenAnswer((_) async => true);
 
@@ -105,16 +106,15 @@ void main() {
       ),
       connectivityChecker: connectivityChecker,
       eventController: eventController,
-      statusSubject: statusSubject,
-      metadataSubject: metadataSubject,
-      isolateHelper: const IsolateHelper(),
+      statusSignal: statusSubject,
+      metadataSignal: metadataSubject,
     );
   });
 
   tearDown(() {
     eventController.close();
-    statusSubject.close();
-    metadataSubject.close();
+    statusSubject.dispose();
+    metadataSubject.dispose();
   });
 
   group('DatumSyncEngine batch processing', () {
@@ -171,9 +171,8 @@ void main() {
         ),
         connectivityChecker: connectivityChecker,
         eventController: eventController,
-        statusSubject: statusSubject,
-        metadataSubject: metadataSubject,
-        isolateHelper: const IsolateHelper(),
+        statusSignal: statusSubject,
+        metadataSignal: metadataSubject,
       );
 
       final remoteItems = [

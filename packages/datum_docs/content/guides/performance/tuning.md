@@ -66,24 +66,9 @@ apps — tune only after measuring.
 
 ## Isolate offload
 
-`useIsolateSync: true` runs the whole sync cycle in a background isolate so
-large reconciliations never jank the UI thread:
+The engine works on the calling isolate in slices of a few milliseconds and yields between them: a large store is hashed a page at a time. Network calls are asynchronous. To keep storage off that isolate too, use `IsolatedSqliteLocalAdapter` or `IsolatedHiveLocalAdapter`.
 
-```dart
-final offloaded = DatumConfig<Task>(useIsolateSync: true);
-```
-
-Two requirements to know about:
-
-- **Everything must be sendable.** The adapters and their object graphs are
-  copied into the isolate; stream controllers or open sockets in adapter
-  fields will fail the send.
-- **`Isolate.run` copies.** Storage-backed adapters (Hive, SQLite, HTTP)
-  persist their effects normally, because storage is shared. A purely
-  in-memory adapter's writes stay inside the isolate copy — only the sync
-  *result* crosses back.
-
-## Query & existence caches (off by default)
+## Query cache (off by default)
 
 ```dart
 final cached = DatumConfig<Task>(
@@ -92,8 +77,6 @@ final cached = DatumConfig<Task>(
   // sync/realtime writes. Enable only after measuring a need.
   enableQueryCache: true,
   maxQueryCacheSize: 100,
-  maxRelationshipQueryCacheSize: 200,
-  maxEntityExistenceCacheSize: 500,
 );
 ```
 
@@ -156,7 +139,6 @@ final production = DatumConfig<Task>(
   deltaSyncOverlap: Duration(minutes: 5),
   remoteSyncBatchSize: 100,
   remoteStreamBatchSize: 50,
-  useIsolateSync: true,
   syncTimeout: Duration(seconds: 30),
 );
 ```

@@ -43,7 +43,8 @@ class SqliteLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T>
         WatchableAdapter,
         RawQueryCapable,
         SqlSchemaCapable,
-        SchemaFingerprintCapable {
+        SchemaFingerprintCapable,
+        PendingQueueMigrationCapable {
   SqliteLocalAdapter({
     required this.database,
     required this.table,
@@ -93,6 +94,9 @@ class SqliteLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T>
   String get _syncStateTable => '${table}__sync_state';
   String get _metaTable => '${table}__meta';
 
+  /// The migration history table: one row per applied or failed step.
+  String get _migrationsTable => '${table}__migrations';
+
   @override
   String get sqlTable => table;
 
@@ -134,13 +138,29 @@ class SqliteLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T>
         '(id TEXT PRIMARY KEY, user_id TEXT NOT NULL, payload TEXT NOT NULL)',
       )
       ..execute(
+        'CREATE INDEX IF NOT EXISTS ${_q('${_pendingOpsTable}_user')} '
+        'ON ${_q(_pendingOpsTable)} (user_id)',
+      )
+      ..execute(
         'CREATE TABLE IF NOT EXISTS ${_q(_syncStateTable)} '
         '(user_id TEXT PRIMARY KEY, metadata TEXT, last_result TEXT)',
       )
       ..execute(
         'CREATE TABLE IF NOT EXISTS ${_q(_metaTable)} (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
+      )
+      ..execute(
+        'CREATE TABLE IF NOT EXISTS ${_q(_migrationsTable)} ('
+        'seq INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, '
+        'from_version INTEGER NOT NULL, to_version INTEGER NOT NULL, '
+        'applied_at TEXT NOT NULL, duration_micros INTEGER NOT NULL, '
+        'row_count INTEGER, error TEXT)',
       );
     _migrateLegacyPrimaryKey();
+    // The (id, userId) primary key can't serve `WHERE userId = ?`.
+    database.execute(
+      'CREATE INDEX IF NOT EXISTS ${_q('${table}_userId')} '
+      'ON ${_q(table)} (${_q('userId')})',
+    );
   }
 
   /// Tables created before composite keying carry `id TEXT PRIMARY KEY`,
@@ -220,13 +240,17 @@ class SqliteLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T>
 
   @override
   Future<List<T>> readAll({String? userId}) async {
-    final rows = userId == null
-        ? database.select('SELECT * FROM ${_q(table)}')
-        : database.select(
-            'SELECT * FROM ${_q(table)} WHERE ${_q('userId')} = ?',
-            [userId],
-          );
-    return rows.map(_entityFromRow).toList();
+    // Page by page with pauses: reading a big table does not hold the isolate.
+    final budget = EventLoopBudget();
+    final all = <T>[];
+    String? cursor;
+    do {
+      final page = await readAllPaginated(PaginationConfig(pageSize: 1000, cursor: cursor), userId: userId);
+      all.addAll(page.items);
+      cursor = page.nextCursor;
+      await budget.pause();
+    } while (cursor != null);
+    return all;
   }
 
   @override
@@ -269,32 +293,63 @@ class SqliteLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T>
     PaginationConfig config, {
     String? userId,
   }) async {
-    final where = userId != null ? 'WHERE ${_q('userId')} = ?' : '';
     final args = userId != null ? [userId] : <Object?>[];
-    final total =
-        database
-                .select('SELECT COUNT(*) AS c FROM ${_q(table)} $where', args)
-                .first['c']
-            as int;
-
+    // A cursor is [total, id, userId] of the last row: the next page starts
+    // after that key, so a walk over the table is linear (OFFSET re-reads
+    // what it skips) and a row rewritten meanwhile is not read twice.
+    final cursor = config.cursor == null ? null : jsonDecode(config.cursor!) as List;
+    final total = cursor?[0] as int? ?? await _countRows(table, userId == null ? '' : '${_q('userId')} = ?', args);
     final page = (config.currentPage ?? 1).clamp(1, 1 << 31);
-    final offset = (page - 1) * config.pageSize;
-    final rows = database.select(
-      'SELECT * FROM ${_q(table)} $where LIMIT ? OFFSET ?',
-      [...args, config.pageSize, offset],
-    );
-    final totalPages = total == 0 ? 0 : (total / config.pageSize).ceil();
+    final order = 'ORDER BY ${_q('id')}, ${_q('userId')}';
+    // One row more than the page tells whether another page follows.
+    final rows = cursor != null
+        ? database.select(
+            // `+` keeps the planner off the userId index, which would sort the whole table for every page.
+            'SELECT * FROM ${_q(table)} WHERE ${userId != null ? '+${_q('userId')} = ? AND' : ''} (${_q('id')}, ${_q('userId')}) > (?, ?) $order LIMIT ?',
+            [...args, cursor[1], cursor[2], config.pageSize + 1],
+          )
+        : database.select('SELECT * FROM ${_q(table)} ${userId != null ? 'WHERE +${_q('userId')} = ?' : ''} $order LIMIT ? OFFSET ?', [...args, config.pageSize + 1, (page - 1) * config.pageSize]);
+    final items = rows.take(config.pageSize).map(_entityFromRow).toList();
+    final hasMore = rows.length > config.pageSize;
     return PaginatedResult(
-      items: rows.map(_entityFromRow).toList(),
+      items: items,
       totalCount: total,
       currentPage: page,
-      totalPages: totalPages,
-      hasMore: page < totalPages,
+      totalPages: total == 0 ? 0 : (total / config.pageSize).ceil(),
+      hasMore: hasMore,
+      nextCursor: hasMore ? jsonEncode([total, items.last.id, items.last.userId]) : null,
     );
   }
 
   @override
   Future<List<T>> query(DatumQuery query, {String? userId}) async {
+    final (:sql, :params) = _scopedSql(query, userId);
+    return database.select(sql, params).map(_entityFromRow).toList();
+  }
+
+  Future<int> _count(DatumQuery? query, String? userId) async {
+    if (query == null) return _countRows(table, userId == null ? '' : '${_q('userId')} = ?', [?userId]);
+    final (:sql, :params) = _scopedSql(query, userId);
+    return database.select('SELECT COUNT(*) AS c FROM ($sql)', params).first['c'] as int;
+  }
+
+  /// Counts the rows of [table] that match [where], a range of rowids at a
+  /// time with pauses: one COUNT over a million rows holds a frame twice over.
+  Future<int> _countRows(String table, String where, List<Object?> args) async {
+    final last = database.select('SELECT MAX(rowid) AS m FROM ${_q(table)}').first['m'] as int? ?? 0;
+    final budget = EventLoopBudget();
+    var count = 0;
+    for (var from = 0; from < last; from += 50000) {
+      count += database.select('SELECT COUNT(*) AS c FROM ${_q(table)} WHERE ${where.isEmpty ? '' : '$where AND '}rowid > ? AND rowid <= ?', [...args, from, from + 50000]).first['c'] as int;
+      await budget.pause();
+    }
+    return count;
+  }
+
+  ({String sql, List<Object?> params}) _scopedSql(
+    DatumQuery query,
+    String? userId,
+  ) {
     // Push the query down to SQLite. User scoping joins the query's own
     // filters so LIMIT/OFFSET apply AFTER scoping, as callers expect.
     // The caller's filters are wrapped in a composite so the userId scope
@@ -316,10 +371,7 @@ class SqliteLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T>
     final (:sql, :params) = scoped.toSql(table);
     // Filter values arrive as Dart objects (DateTime, bool) that sqlite3's
     // binder rejects or misreads — encode them like the write path does.
-    return database
-        .select(sql, params.map(_encode).toList())
-        .map(_entityFromRow)
-        .toList();
+    return (sql: sql, params: params.map(_encode).toList());
   }
 
   // --- Writes --------------------------------------------------------------
@@ -336,6 +388,10 @@ class SqliteLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T>
     }
   }
 
+  /// [entity]'s map with the key columns taken from the entity itself, so an
+  /// entity whose map spells them differently (`user_id`) still lands in them.
+  Map<String, dynamic> _rowOf(T entity) => {...entity.toDatumMap(), 'id': entity.id, 'userId': entity.userId};
+
   /// Upserts a row from its map form, covering the table's known columns.
   void _insertRow(Map<String, dynamic> map) {
     _checkDeclared(map.keys);
@@ -350,14 +406,48 @@ class SqliteLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T>
 
   @override
   Future<void> create(T entity) async {
-    _insertRow(entity.toDatumMap());
+    _insertRow(_rowOf(entity));
     _notify(entity.id, entity.userId, DatumOperationType.create, entity);
   }
 
   @override
   Future<void> update(T entity) async {
-    _insertRow(entity.toDatumMap());
+    _insertRow(_rowOf(entity));
     _notify(entity.id, entity.userId, DatumOperationType.update, entity);
+  }
+
+  @override
+  Future<void> createAll(List<T> entities) =>
+      _writeAll(entities, DatumOperationType.create);
+
+  @override
+  Future<void> updateAll(List<T> entities) =>
+      _writeAll(entities, DatumOperationType.update);
+
+  /// Runs [writes] in ONE transaction (one commit/fsync instead of one per
+  /// statement), joining the caller's transaction if one is already open.
+  void _atomic(void Function() writes) {
+    final owns = database.autocommit;
+    if (owns) database.execute('BEGIN IMMEDIATE');
+    try {
+      writes();
+      if (owns) database.execute('COMMIT');
+    } catch (_) {
+      if (owns) database.execute('ROLLBACK');
+      rethrow;
+    }
+  }
+
+  Future<void> _writeAll(List<T> entities, DatumOperationType type) async {
+    if (entities.isEmpty) return;
+    _atomic(() {
+      for (final entity in entities) {
+        _insertRow(_rowOf(entity));
+      }
+    });
+    for (final entity in entities) {
+      _notify(entity.id, entity.userId, type, entity);
+    }
   }
 
   @override
@@ -435,21 +525,32 @@ class SqliteLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T>
   Future<List<DatumSyncOperation<T>>> getPendingOperations(
     String userId,
   ) async {
-    return database
-        .select(
-          'SELECT payload FROM ${_q(_pendingOpsTable)} WHERE user_id = ?',
-          [userId],
-        )
-        .map(
-          (r) => DatumSyncOperation<T>.fromMap(
-            Map<String, dynamic>.from(
-              jsonDecode(r['payload'] as String) as Map,
-            ),
-            fromMap,
-          ),
-        )
-        .toList();
+    // A page at a time, decoded with pauses: a long queue never holds a frame.
+    const page = 500;
+    final budget = EventLoopBudget();
+    final ops = <DatumSyncOperation<T>>[];
+    for (var after = 0;;) {
+      final rows = database.select(
+        'SELECT rowid, payload FROM ${_q(_pendingOpsTable)} WHERE user_id = ? AND rowid > ? ORDER BY rowid LIMIT $page',
+        [userId, after],
+      );
+      ops.addAll(await budget.mapAll(rows, _operationFromRow));
+      if (rows.length < page) return ops;
+      after = rows.last['rowid'] as int;
+      await budget.pause();
+    }
   }
+
+  DatumSyncOperation<T> _operationFromRow(Row row) => DatumSyncOperation<T>.fromMap(Map<String, dynamic>.from(jsonDecode(row['payload'] as String) as Map), fromMap);
+
+  @override
+  Future<List<DatumSyncOperation<T>>> getPendingOperationsPage(String userId, {required int limit, int offset = 0}) => EventLoopBudget().mapAll(
+        database.select('SELECT payload FROM ${_q(_pendingOpsTable)} WHERE user_id = ? ORDER BY rowid LIMIT ? OFFSET ?', [userId, limit, offset]),
+        _operationFromRow,
+      );
+
+  @override
+  Future<int> getPendingOperationCount(String userId) => _countRows(_pendingOpsTable, 'user_id = ?', [userId]);
 
   @override
   Future<void> addPendingOperation(
@@ -457,7 +558,10 @@ class SqliteLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T>
     DatumSyncOperation<T> operation,
   ) async {
     database.execute(
-      'INSERT OR REPLACE INTO ${_q(_pendingOpsTable)} (id, user_id, payload) VALUES (?, ?, ?)',
+      // Upsert keeps the rowid, so a retried op holds its queue position
+      // (INSERT OR REPLACE would re-insert it at the end).
+      'INSERT INTO ${_q(_pendingOpsTable)} (id, user_id, payload) VALUES (?, ?, ?) '
+      'ON CONFLICT(id) DO UPDATE SET user_id = excluded.user_id, payload = excluded.payload',
       [operation.id, userId, jsonEncode(operation.toMap())],
     );
   }
@@ -468,6 +572,32 @@ class SqliteLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T>
       operationId,
     ]);
   }
+
+  @override
+  Future<void> removePendingOperations(List<String> operationIds) async {
+    // One statement is one commit: a commit per operation made a long upload slow.
+    for (var i = 0; i < operationIds.length; i += 500) {
+      final ids = operationIds.skip(i).take(500).toList();
+      database.execute('DELETE FROM ${_q(_pendingOpsTable)} WHERE id IN (${List.filled(ids.length, '?').join(', ')})', ids);
+    }
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> getRawPendingOperations() async => [
+    for (final row in database.select('SELECT payload FROM ${_q(_pendingOpsTable)} ORDER BY rowid'))
+      Map<String, dynamic>.from(jsonDecode(row['payload'] as String) as Map),
+  ];
+
+  @override
+  Future<void> overwriteRawPendingOperations(List<Map<String, dynamic>> operations) async => _atomic(() {
+    database.execute('DELETE FROM ${_q(_pendingOpsTable)}');
+    for (final op in operations) {
+      database.execute(
+        'INSERT INTO ${_q(_pendingOpsTable)} (id, user_id, payload) VALUES (?, ?, ?)',
+        [op['id'], op['userId'], jsonEncode(op)],
+      );
+    }
+  });
 
   // --- Sync state ----------------------------------------------------------
 
@@ -527,6 +657,37 @@ class SqliteLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T>
       "SELECT value FROM ${_q(_metaTable)} WHERE key = 'schema_version'",
     );
     return rows.isEmpty ? 0 : int.parse(rows.first['value'] as String);
+  }
+
+  @override
+  Future<List<MigrationRecord>> getMigrationHistory() async => [
+        for (final row in database.select('SELECT * FROM ${_q(_migrationsTable)} ORDER BY seq'))
+          MigrationRecord(
+            name: row['name'] as String,
+            fromVersion: row['from_version'] as int,
+            toVersion: row['to_version'] as int,
+            appliedAt: DateTime.parse(row['applied_at'] as String),
+            duration: Duration(microseconds: row['duration_micros'] as int),
+            rowCount: row['row_count'] as int?,
+            error: row['error'] as String?,
+          ),
+      ];
+
+  @override
+  Future<void> recordMigration(MigrationRecord record) async {
+    database.execute(
+      'INSERT INTO ${_q(_migrationsTable)} (name, from_version, to_version, applied_at, duration_micros, row_count, error) '
+      'VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [
+        record.name,
+        record.fromVersion,
+        record.toVersion,
+        record.appliedAt.toUtc().toIso8601String(),
+        record.duration.inMicroseconds,
+        record.rowCount,
+        record.error,
+      ],
+    );
   }
 
   @override
@@ -623,31 +784,18 @@ class SqliteLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T>
   Stream<S> _watch<S>(
     Future<S> Function() read, {
     String? userId,
+    String? entityId,
     bool includeInitialData = true,
-  }) {
-    // Stream.multi runs this setup per LISTENER: each gets its own change
-    // subscription and initial snapshot (a broadcast controller's onListen
-    // fires only for the first listener, starving later concurrent ones).
-    return Stream<S>.multi((controller) {
-      // Subscribe to changes BEFORE the async initial read so no write in
-      // that window is missed; every emission re-reads current state.
-      final sub = _changeController.stream
-          .where(
-            (e) => userId == null || e.userId == userId || e.entityId == '*',
-          )
-          .listen((_) async {
-            if (!controller.isClosed) controller.add(await read());
-          });
-      if (includeInitialData) {
-        unawaited(
-          read().then((initial) {
-            if (!controller.isClosed) controller.add(initial);
-          }),
-        );
-      }
-      controller.onCancel = sub.cancel;
-    });
-  }
+  }) => rereadingWatch(
+    _changeController.stream.where(
+      (e) =>
+          e.entityId == '*' ||
+          ((userId == null || e.userId == userId) &&
+              (entityId == null || e.entityId == entityId)),
+    ),
+    read,
+    includeInitialData: includeInitialData,
+  );
 
   @override
   Stream<List<T>>? watchAll({String? userId, bool includeInitialData = true}) =>
@@ -659,26 +807,23 @@ class SqliteLocalAdapter<T extends DatumEntityInterface> extends LocalAdapter<T>
 
   @override
   Stream<T?>? watchById(String id, {String? userId}) =>
-      _watch(() => read(id, userId: userId), userId: userId);
+      _watch(() => read(id, userId: userId), userId: userId, entityId: id);
 
   @override
   Stream<List<T>>? watchQuery(DatumQuery query, {String? userId}) =>
       _watch(() => this.query(query, userId: userId), userId: userId);
 
   @override
-  Stream<int>? watchCount({DatumQuery? query, String? userId}) => _watch(
-    () async => query == null
-        ? (await readAll(userId: userId)).length
-        : (await this.query(query, userId: userId)).length,
-    userId: userId,
-  );
+  Stream<int>? watchCount({DatumQuery? query, String? userId}) =>
+      _watch(() => _count(query, userId), userId: userId);
 
   @override
   Stream<T?>? watchFirst({DatumQuery? query, String? userId}) =>
       _watch(() async {
-        final items = query == null
-            ? await readAll(userId: userId)
-            : await this.query(query, userId: userId);
+        final items = await this.query(
+          (query ?? const DatumQuery()).copyWith(limit: 1),
+          userId: userId,
+        );
         return items.isEmpty ? null : items.first;
       }, userId: userId);
 

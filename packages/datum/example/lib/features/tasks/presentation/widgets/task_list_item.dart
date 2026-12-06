@@ -1,34 +1,28 @@
 import 'package:example/features/tasks/data/entities/task.dart';
-import 'package:example/features/tasks/presentation/controllers/entity_sync_status_provider.dart';
-import 'package:example/features/tasks/presentation/controllers/simple_datum_controller.dart';
-import 'package:example/shared/helper/global_helper.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:signals_flutter/signals_flutter.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 
-class TaskListItem extends ConsumerStatefulWidget {
+class TaskListItem extends StatelessWidget {
   const TaskListItem({
     super.key,
     required this.task,
+    required this.pendingIds,
+    required this.onToggle,
     required this.onUpdate,
     required this.onDelete,
   });
 
   final Task task;
+  final AsyncState<Set<String>> pendingIds;
+  final void Function(Task) onToggle;
   final void Function(Task) onUpdate;
   final void Function(Task) onDelete;
 
   @override
-  ConsumerState<TaskListItem> createState() => _TaskListItemState();
-}
-
-class _TaskListItemState extends ConsumerState<TaskListItem> with GlobalHelper {
-  @override
   Widget build(BuildContext context) {
-    // Get last sync time
-    final lastSyncTimeAsync =
-        ref.watch(lastSyncTimeProvider(widget.task.userId));
-
+    // Theme colors, so titles stay readable in dark mode.
+    final colors = ShadTheme.of(context).colorScheme;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
       child: ShadCard(
@@ -40,26 +34,18 @@ class _TaskListItemState extends ConsumerState<TaskListItem> with GlobalHelper {
             Transform.scale(
               scale: 1.2,
               child: Checkbox(
-                value: widget.task.isCompleted,
+                value: task.isCompleted,
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(4),
                 ),
-                activeColor: Colors.black,
-                onChanged: (isCompleted) async {
+                activeColor: colors.primary,
+                checkColor: colors.primaryForeground,
+                onChanged: (isCompleted) {
                   if (isCompleted == null) return;
-                  final updatedTask = widget.task.copyWith(
+                  onToggle(task.copyWith(
                     isCompleted: isCompleted,
                     modifiedAt: DateTime.now(),
-                  );
-                  try {
-                    await ref
-                        .read(simpleDatumControllerProvider.notifier)
-                        .updateTask(updatedTask);
-                  } catch (e) {
-                    if (context.mounted) {
-                      showErrorSnack(child: Text('Error: $e'));
-                    }
-                  }
+                  ));
                 },
               ),
             ),
@@ -71,26 +57,25 @@ class _TaskListItemState extends ConsumerState<TaskListItem> with GlobalHelper {
                 children: [
                   const SizedBox(height: 8), // Align with checkbox roughly
                   Text(
-                    widget.task.title,
+                    task.title,
                     style: TextStyle(
                       fontSize: 16,
                       fontWeight: FontWeight.w500,
-                      decoration: widget.task.isCompleted
-                          ? TextDecoration.lineThrough
-                          : null,
-                      color: widget.task.isCompleted
-                          ? Colors.grey.shade500
-                          : Colors.black87,
+                      decoration:
+                          task.isCompleted ? TextDecoration.lineThrough : null,
+                      color: task.isCompleted
+                          ? colors.mutedForeground
+                          : colors.foreground,
                     ),
                   ),
-                  if (widget.task.description?.isNotEmpty == true) ...[
+                  if (task.description?.isNotEmpty == true) ...[
                     const SizedBox(height: 4),
                     Text(
-                      widget.task.description!,
+                      task.description!,
                       style: TextStyle(
                         fontSize: 14,
-                        color: Colors.grey.shade600,
-                        decoration: widget.task.isCompleted
+                        color: colors.mutedForeground,
+                        decoration: task.isCompleted
                             ? TextDecoration.lineThrough
                             : null,
                       ),
@@ -104,7 +89,7 @@ class _TaskListItemState extends ConsumerState<TaskListItem> with GlobalHelper {
             // Actions & Sync Status
             Column(
               children: [
-                _buildSyncStatus(lastSyncTimeAsync),
+                _SyncStatus(pendingIds: pendingIds, taskId: task.id),
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -112,7 +97,7 @@ class _TaskListItemState extends ConsumerState<TaskListItem> with GlobalHelper {
                       width: 32,
                       height: 32,
                       padding: EdgeInsets.zero,
-                      onPressed: () => widget.onUpdate(widget.task),
+                      onPressed: () => onUpdate(task),
                       child: const Icon(Icons.edit, size: 16),
                     ),
                     ShadButton.ghost(
@@ -121,7 +106,7 @@ class _TaskListItemState extends ConsumerState<TaskListItem> with GlobalHelper {
                       padding: EdgeInsets.zero,
                       hoverBackgroundColor: Colors.red.withValues(alpha: 0.1),
                       foregroundColor: Colors.red,
-                      onPressed: () => widget.onDelete(widget.task),
+                      onPressed: () => onDelete(task),
                       child:
                           const Icon(Icons.delete, size: 16, color: Colors.red),
                     ),
@@ -134,13 +119,19 @@ class _TaskListItemState extends ConsumerState<TaskListItem> with GlobalHelper {
       ),
     );
   }
+}
 
-  Widget _buildSyncStatus(AsyncValue<DateTime?> lastSyncTimeAsync) {
-    return lastSyncTimeAsync.when(
-      data: (lastSyncTime) {
-        final isPending = lastSyncTime == null ||
-            widget.task.modifiedAt.isAfter(lastSyncTime);
-        if (!isPending) return const SizedBox.shrink();
+class _SyncStatus extends StatelessWidget {
+  const _SyncStatus({required this.pendingIds, required this.taskId});
+
+  final AsyncState<Set<String>> pendingIds;
+  final String taskId;
+
+  @override
+  Widget build(BuildContext context) {
+    return pendingIds.map(
+      data: (pendingIds) {
+        if (!pendingIds.contains(taskId)) return const SizedBox.shrink();
 
         return Tooltip(
           message: 'Pending sync',
@@ -159,8 +150,7 @@ class _TaskListItemState extends ConsumerState<TaskListItem> with GlobalHelper {
         height: 14,
         child: CircularProgressIndicator(strokeWidth: 2),
       ),
-      error: (_, __) =>
-          const Icon(Icons.error_outline, size: 14, color: Colors.red),
+      error: () => const Icon(Icons.error_outline, size: 14, color: Colors.red),
     );
   }
 }

@@ -188,11 +188,33 @@ An incremental pull only sees rows the backend *returns*. That means:
   change feed, or enable `detectRemoteDeletions: true` and accept full-scan
   pull cycles.
 
-## 4. Verifying your adapter
+## 4. Large first pulls: implement `readPage`
+
+A device's first sync, a forced full sync and a deletion scan read
+everything. With `readAll` alone the engine holds all of it as one list. Mix
+in `PagedReadCapable` and it reads a page at a time instead: a first pull of
+a million rows holds 65 MB, not 550 MB, and on a worker-isolate store its
+longest freeze drops from 76 ms to 13 ms.
+
+```dart no-verify
+class PagedRestAdapter extends RestAdapter with PagedReadCapable<Task> {
+  @override
+  Future<({List<Task> items, String? nextCursor})> readPage(String? cursor, {String? userId, DatumSyncScope? scope}) async {
+    // Page by a stable key, the id: rows after `cursor`, in id order.
+    final rows = await client.tasks(userId: userId, afterId: cursor, limit: 1000);
+    return (items: rows, nextCursor: rows.length < 1000 ? null : rows.last.id);
+  }
+}
+```
+
+A row written while the pages are read is seen as it is now, or picked up by
+the next sync. `PagedInMemoryRemoteAdapter` in `datum_test` is a reference.
+
+## 5. Verifying your adapter
 
 The [`datum_test`](/guides/testing) conformance kit checks the contracts for
-you — `readSince`'s inclusive watermark, and the full sync-stack matrix over
-your adapter pair:
+you — `readSince`'s inclusive watermark, that the pages of `readPage` add up
+to `readAll`, and the full sync-stack matrix over your adapter pair:
 
 ```dart no-verify
 runRemoteAdapterConformanceTests(

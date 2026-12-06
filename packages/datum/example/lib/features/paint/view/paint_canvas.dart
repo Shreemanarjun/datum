@@ -1,46 +1,65 @@
 import 'dart:ui' as ui;
 import 'package:example/bootstrap.dart';
+import 'package:example/features/paint/view/widgets/paint_actions.dart';
+import 'package:example/features/paint/view/widgets/paint_color_picker.dart';
+import 'package:example/features/paint/view/widgets/paint_width_picker.dart';
+import 'package:example/shared/helper/global_helper.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:datum/datum.dart';
 import 'package:example/data/paint/entity/paint_stroke.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
+import 'package:signals_flutter/signals_flutter.dart';
 
-// ============================================================================
-// PROVIDERS
-// ============================================================================
+/// Every stroke of [canvasId], oldest first, soft-deleted ones included:
+/// undo and redo are derived from them, so they work on any device.
+Stream<List<PaintStroke>> _watchStrokes(String canvasId) {
+  final userId = Supabase.instance.client.auth.currentUser?.id;
+  if (userId == null) return Stream.value([]);
 
-final paintStrokesStreamProvider =
-    StreamProvider.autoDispose.family<List<PaintStroke>, String>(
-  (ref, canvasId) async* {
-    final userId = Supabase.instance.client.auth.currentUser?.id;
-    if (userId == null) {
-      yield [];
-      return;
-    }
-
-    yield* Datum.manager<PaintStroke>()
-        .watchAll(userId: userId, includeInitialData: true)
-        .map((allStrokes) => allStrokes
-            .where((stroke) => stroke.canvasId == canvasId && !stroke.isDeleted)
-            .toList()
-          ..sort((a, b) => a.order.compareTo(b.order)));
-  },
-  name: 'paintStrokesStreamProvider',
-);
-
-class PaintCanvas extends ConsumerStatefulWidget {
-  final String canvasId;
-
-  const PaintCanvas({super.key, required this.canvasId});
-
-  @override
-  ConsumerState<PaintCanvas> createState() => _PaintCanvasState();
+  return Datum.manager<PaintStroke>()
+      .watchAll(userId: userId, includeInitialData: true, includeDeleted: true)
+      .map((allStrokes) =>
+          allStrokes.where((stroke) => stroke.canvasId == canvasId).toList()
+            ..sort((a, b) => a.createdAt.compareTo(b.createdAt)));
 }
 
-class _PaintCanvasState extends ConsumerState<PaintCanvas> {
-  final List<PaintStroke> _redoStrokes = [];
+List<PaintStroke> _live(List<PaintStroke> all) => [
+      for (final s in all)
+        if (!s.isDeleted) s
+    ];
+
+/// Undone strokes that redo can bring back, latest undo last: those deleted
+/// after the newest visible stroke was drawn (drawing again ends redo).
+List<PaintStroke> _redoable(List<PaintStroke> all) {
+  final live = _live(all);
+  final newest = live.isEmpty ? null : live.last.createdAt;
+  return [
+    for (final s in all)
+      if (s.isDeleted && (newest == null || s.modifiedAt.isAfter(newest))) s
+  ]..sort((a, b) => a.modifiedAt.compareTo(b.modifiedAt));
+}
+
+class PaintCanvas extends SignalStatefulWidget {
+  final String canvasId;
+
+  /// The strokes to show: the signed-in user's synced strokes of [canvasId]
+  /// unless a test supplies its own.
+  final Stream<List<PaintStroke>> Function(String canvasId) watchStrokes;
+
+  const PaintCanvas({
+    super.key,
+    required this.canvasId,
+    this.watchStrokes = _watchStrokes,
+  });
+
+  @override
+  State<PaintCanvas> createState() => _PaintCanvasState();
+}
+
+class _PaintCanvasState extends State<PaintCanvas> with GlobalHelper {
+  late final _strokes =
+      streamSignal(() => widget.watchStrokes(widget.canvasId));
 
   /// High-performance notifier for the active stroke being drawn
   final ValueNotifier<List<Offset>> _currentPointsNotifier = ValueNotifier([]);
@@ -54,16 +73,24 @@ class _PaintCanvasState extends ConsumerState<PaintCanvas> {
 
   @override
   void dispose() {
+    _strokes.dispose();
     _currentPointsNotifier.dispose();
     super.dispose();
   }
 
+  /// Canvas width, the unit stroke points are stored in: devices with
+  /// different screens draw the same picture at their own scale.
+  double _canvasWidth = 1;
+
   void _startStroke(Offset position) {
-    _currentPointsNotifier.value = [position];
+    _currentPointsNotifier.value = [position / _canvasWidth];
   }
 
   void _updateStroke(Offset position) {
-    _currentPointsNotifier.value = [..._currentPointsNotifier.value, position];
+    _currentPointsNotifier.value = [
+      ..._currentPointsNotifier.value,
+      position / _canvasWidth
+    ];
   }
 
   Future<void> _endStroke() async {
@@ -87,7 +114,6 @@ class _PaintCanvasState extends ConsumerState<PaintCanvas> {
     setState(() {
       _optimisticStrokes.add(stroke);
       _currentPointsNotifier.value = [];
-      _redoStrokes.clear();
     });
 
     // 3. Save to Datum
@@ -104,56 +130,32 @@ class _PaintCanvasState extends ConsumerState<PaintCanvas> {
     }
   }
 
+  List<PaintStroke> get _all => _strokes.peek().value ?? const [];
+
+  /// Soft-deletes or restores [stroke], stamped now so the change wins on
+  /// every device and orders the redo list.
+  Future<void> _setDeleted(PaintStroke stroke, bool deleted) =>
+      Datum.manager<PaintStroke>().push(
+        item:
+            stroke.copyWithAll(isDeleted: deleted, modifiedAt: DateTime.now()),
+        userId: stroke.userId,
+      );
+
   Future<void> _undo() async {
-    final strokesAsync = ref.read(paintStrokesStreamProvider(widget.canvasId));
-    final strokes = strokesAsync.maybeWhen(
-      data: (data) => data,
-      orElse: () => <PaintStroke>[],
-    );
-
-    if (strokes.isEmpty) return;
-    final lastStroke = strokes.last;
-
-    setState(() {
-      _redoStrokes.add(lastStroke);
-    });
-
-    final deletedStroke = lastStroke.copyWith(isDeleted: true) as PaintStroke;
-    await Datum.manager<PaintStroke>()
-        .push(item: deletedStroke, userId: deletedStroke.userId);
+    final live = _live(_all);
+    if (live.isNotEmpty) await _setDeleted(live.last, true);
   }
 
   Future<void> _redo() async {
-    if (_redoStrokes.isEmpty) return;
-
-    final stroke = _redoStrokes.removeLast();
-    final restoredStroke = stroke.copyWith(isDeleted: false) as PaintStroke;
-    await Datum.manager<PaintStroke>()
-        .push(item: restoredStroke, userId: restoredStroke.userId);
+    final undone = _redoable(_all);
+    if (undone.isNotEmpty) await _setDeleted(undone.last, false);
   }
 
-  void _clearCanvas() async {
-    final userId = Supabase.instance.client.auth.currentUser?.id;
-    if (userId == null) return;
-
-    final strokesAsync = ref.read(paintStrokesStreamProvider(widget.canvasId));
-    final strokes = strokesAsync.maybeWhen(
-      data: (data) => data,
-      orElse: () => <PaintStroke>[],
-    );
-
-    for (final stroke in strokes) {
-      final deletedStroke = stroke.copyWith(isDeleted: true) as PaintStroke;
-      await Datum.manager<PaintStroke>().push(
-        item: deletedStroke,
-        userId: userId,
-      );
+  Future<void> _clearCanvas() async {
+    for (final stroke in _live(_all)) {
+      await _setDeleted(stroke, true);
     }
-
-    setState(() {
-      _redoStrokes.clear();
-      _optimisticStrokes.clear();
-    });
+    setState(_optimisticStrokes.clear);
   }
 
   Future<void> _syncToRemote() async {
@@ -173,21 +175,9 @@ class _PaintCanvasState extends ConsumerState<PaintCanvas> {
     }
   }
 
-  void showSuccessSnack({required Widget child}) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: child, backgroundColor: Colors.green),
-    );
-  }
-
-  void showErrorSnack({required Widget child}) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: child, backgroundColor: Colors.red),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
-    final strokesAsync = ref.watch(paintStrokesStreamProvider(widget.canvasId));
+    final strokesAsync = _strokes.value;
     final theme = ShadTheme.of(context);
 
     return Column(
@@ -203,15 +193,29 @@ class _PaintCanvasState extends ConsumerState<PaintCanvas> {
             scrollDirection: Axis.horizontal,
             child: Row(
               children: [
-                _buildColorPicker(theme),
-                _buildDivider(theme),
-                _buildWidthPicker(theme),
-                _buildDivider(theme),
-                strokesAsync.maybeWhen(
-                  data: (strokes) => _buildActions(strokes, theme),
-                  orElse: () => _buildDisabledActions(theme),
+                PaintColorPicker(
+                  selected: _selectedColor,
+                  onSelected: (color) => setState(() => _selectedColor = color),
                 ),
-                _buildDivider(theme),
+                const _ToolbarDivider(),
+                PaintWidthPicker(
+                  selected: _strokeWidth,
+                  onSelected: (w) => setState(() => _strokeWidth = w),
+                ),
+                const _ToolbarDivider(),
+                strokesAsync.maybeMap(
+                  data: (all) {
+                    final hasStrokes =
+                        _live(all).isNotEmpty || _optimisticStrokes.isNotEmpty;
+                    return PaintActions(
+                      onUndo: hasStrokes ? _undo : null,
+                      onRedo: _redoable(all).isNotEmpty ? _redo : null,
+                      onClear: hasStrokes ? _clearCanvas : null,
+                    );
+                  },
+                  orElse: () => const PaintActions(enabled: false),
+                ),
+                const _ToolbarDivider(),
                 ShadButton.ghost(
                   onPressed: _syncToRemote,
                   child: Icon(LucideIcons.cloudUpload,
@@ -222,158 +226,84 @@ class _PaintCanvasState extends ConsumerState<PaintCanvas> {
           ),
         ),
         // Canvas
+        // One paper shape on every device: a drawing made on a phone is whole
+        // on a tablet or an unfolded foldable, and the other way round.
         Expanded(
-          child: Container(
-            color: Colors.white,
-            child: strokesAsync.when(
-              data: (strokes) {
-                // Sync optimistic cache: Remove strokes that have now safely
-                // arrived in the stream.
-                if (_optimisticStrokes.isNotEmpty) {
-                  final strokeIds = strokes.map((s) => s.id).toSet();
-                  _optimisticStrokes
-                      .removeWhere((s) => strokeIds.contains(s.id));
-                }
+          child: Center(
+            child: AspectRatio(
+                aspectRatio: 2 / 3,
+                child: ClipRect(
+                    child: DecoratedBox(
+                  // The edge shows where the paper ends on a light theme.
+                  decoration: BoxDecoration(
+                      color: Colors.white,
+                      border: Border.all(color: theme.colorScheme.border)),
+                  child: strokesAsync.map(
+                    data: (all) {
+                      final strokes = _live(all);
+                      // Sync optimistic cache: Remove strokes that have now safely
+                      // arrived in the stream.
+                      if (_optimisticStrokes.isNotEmpty) {
+                        final strokeIds = all.map((s) => s.id).toSet();
+                        _optimisticStrokes
+                            .removeWhere((s) => strokeIds.contains(s.id));
+                      }
 
-                // Combine stream data with remaining optimistic strokes
-                final combinedStrokes = [...strokes, ..._optimisticStrokes];
+                      // Combine stream data with remaining optimistic strokes
+                      final combinedStrokes = [
+                        ...strokes,
+                        ..._optimisticStrokes
+                      ];
 
-                return RepaintBoundary(
-                  child: GestureDetector(
-                    onPanStart: (details) =>
-                        _startStroke(details.localPosition),
-                    onPanUpdate: (details) =>
-                        _updateStroke(details.localPosition),
-                    onPanEnd: (details) => _endStroke(),
-                    child: ValueListenableBuilder<List<Offset>>(
-                      valueListenable: _currentPointsNotifier,
-                      builder: (context, currentPoints, _) {
-                        return CustomPaint(
-                          painter: _CanvasPainter(
-                            strokes: combinedStrokes,
-                            currentPoints: currentPoints,
-                            currentColor: _selectedColor,
-                            currentStrokeWidth: _strokeWidth,
+                      return LayoutBuilder(builder: (context, constraints) {
+                        _canvasWidth = constraints.maxWidth;
+                        return RepaintBoundary(
+                          child: GestureDetector(
+                            onPanStart: (details) =>
+                                _startStroke(details.localPosition),
+                            onPanUpdate: (details) =>
+                                _updateStroke(details.localPosition),
+                            onPanEnd: (details) => _endStroke(),
+                            child: ValueListenableBuilder<List<Offset>>(
+                              valueListenable: _currentPointsNotifier,
+                              builder: (context, currentPoints, _) {
+                                return CustomPaint(
+                                  painter: _CanvasPainter(
+                                    strokes: combinedStrokes,
+                                    currentPoints: currentPoints,
+                                    currentColor: _selectedColor,
+                                    currentStrokeWidth: _strokeWidth,
+                                  ),
+                                  size: Size.infinite,
+                                );
+                              },
+                            ),
                           ),
-                          size: Size.infinite,
                         );
-                      },
-                    ),
+                      });
+                    },
+                    loading: () =>
+                        const Center(child: CircularProgressIndicator()),
+                    error: (error, stack) =>
+                        Center(child: Text('Error: $error')),
                   ),
-                );
-              },
-              loading: () => const Center(child: CircularProgressIndicator()),
-              error: (error, stack) => Center(child: Text('Error: $error')),
-            ),
+                ))),
           ),
         ),
       ],
     );
   }
+}
 
-  Widget _buildColorPicker(ShadThemeData theme) {
-    final colors = [
-      Colors.black,
-      Colors.red,
-      Colors.blue,
-      Colors.green,
-      Colors.orange,
-      Colors.purple
-    ];
-    return Row(
-      children: colors.map((color) {
-        final isSelected = _selectedColor == color;
-        return GestureDetector(
-          onTap: () => setState(() => _selectedColor = color),
-          child: Container(
-            width: 28,
-            height: 28,
-            margin: const EdgeInsets.symmetric(horizontal: 4),
-            decoration: BoxDecoration(
-              color: color,
-              shape: BoxShape.circle,
-              border: Border.all(
-                color:
-                    isSelected ? theme.colorScheme.primary : Colors.transparent,
-                width: 2,
-              ),
-            ),
-          ),
-        );
-      }).toList(),
-    );
-  }
+class _ToolbarDivider extends StatelessWidget {
+  const _ToolbarDivider();
 
-  Widget _buildWidthPicker(ShadThemeData theme) {
-    final widths = [2.0, 4.0, 8.0];
-    return Row(
-      children: widths.map((w) {
-        final isSelected = _strokeWidth == w;
-        return Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 4),
-          child: ShadButton.ghost(
-            width: 36,
-            height: 36,
-            padding: EdgeInsets.zero,
-            backgroundColor: isSelected ? theme.colorScheme.accent : null,
-            onPressed: () => setState(() => _strokeWidth = w),
-            child: Container(
-              width: w + 2,
-              height: w + 2,
-              decoration: BoxDecoration(
-                color: isSelected
-                    ? theme.colorScheme.accentForeground
-                    : theme.colorScheme.mutedForeground,
-                shape: BoxShape.circle,
-              ),
-            ),
-          ),
-        );
-      }).toList(),
-    );
-  }
-
-  Widget _buildActions(List<PaintStroke> strokes, ShadThemeData theme) {
-    return Row(
-      children: [
-        ShadButton.ghost(
-          onPressed: (strokes.isNotEmpty || _optimisticStrokes.isNotEmpty)
-              ? _undo
-              : null,
-          child: const Icon(LucideIcons.undo2, size: 20),
-        ),
-        ShadButton.ghost(
-          onPressed: _redoStrokes.isNotEmpty ? _redo : null,
-          child: const Icon(LucideIcons.redo2, size: 20),
-        ),
-        ShadButton.ghost(
-          onPressed: (strokes.isNotEmpty || _optimisticStrokes.isNotEmpty)
-              ? _clearCanvas
-              : null,
-          child: const Icon(LucideIcons.trash2, size: 20),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildDisabledActions(ShadThemeData theme) {
-    return Row(
-      children: [
-        ShadButton.ghost(
-            enabled: false, child: const Icon(LucideIcons.undo2, size: 20)),
-        ShadButton.ghost(
-            enabled: false, child: const Icon(LucideIcons.redo2, size: 20)),
-        ShadButton.ghost(
-            enabled: false, child: const Icon(LucideIcons.trash2, size: 20)),
-      ],
-    );
-  }
-
-  Widget _buildDivider(ShadThemeData theme) {
+  @override
+  Widget build(BuildContext context) {
     return Container(
       width: 1,
       height: 24,
-      color: theme.colorScheme.border,
+      color: ShadTheme.of(context).colorScheme.border,
       margin: const EdgeInsets.symmetric(horizontal: 12),
     );
   }
@@ -394,11 +324,13 @@ class _CanvasPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    // Points are stored as fractions of the canvas width.
+    canvas.scale(size.width);
     // 1. Draw all completed (and optimistic) strokes
     for (final stroke in strokes) {
       final paint = Paint()
         ..color = stroke.color
-        ..strokeWidth = stroke.strokeWidth
+        ..strokeWidth = stroke.strokeWidth / size.width
         ..strokeCap = StrokeCap.round
         ..strokeJoin = StrokeJoin.round
         ..isAntiAlias = true
@@ -422,7 +354,7 @@ class _CanvasPainter extends CustomPainter {
     if (currentPoints.isNotEmpty) {
       final paint = Paint()
         ..color = currentColor
-        ..strokeWidth = currentStrokeWidth
+        ..strokeWidth = currentStrokeWidth / size.width
         ..strokeCap = StrokeCap.round
         ..strokeJoin = StrokeJoin.round
         ..isAntiAlias = true

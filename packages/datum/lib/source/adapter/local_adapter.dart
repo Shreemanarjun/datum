@@ -1,6 +1,15 @@
 import 'dart:async';
 
-import 'package:datum/datum.dart';
+import 'package:datum/source/core/health/datum_health.dart';
+import 'package:datum/source/core/models/migration_record.dart';
+import 'package:datum/source/core/models/datum_change_detail.dart';
+import 'package:datum/source/core/models/datum_entity.dart';
+import 'package:datum/source/core/models/datum_pagination.dart';
+import 'package:datum/source/core/models/datum_sync_metadata.dart';
+import 'package:datum/source/core/models/datum_sync_operation.dart';
+import 'package:datum/source/core/models/datum_sync_result.dart';
+import 'package:datum/source/core/models/relational_datum_entity.dart';
+import 'package:datum/source/core/query/datum_query.dart';
 import 'package:meta/meta.dart';
 
 /// Local storage adapter abstraction that provides access to offline data.
@@ -128,6 +137,15 @@ abstract class LocalAdapter<T extends DatumEntityInterface> {
   /// Get all pending sync operations.
   Future<List<DatumSyncOperation<T>>> getPendingOperations(String userId);
 
+  /// The queued operations of [userId] after the first [offset], in queue
+  /// order. [limit] is a hint: a store that can page returns at most that
+  /// many, so a long queue is never all in memory; the default returns the rest.
+  Future<List<DatumSyncOperation<T>>> getPendingOperationsPage(String userId, {required int limit, int offset = 0}) async => (await getPendingOperations(userId)).skip(offset).toList();
+
+  /// How many operations are queued for [userId]. A store overrides it to
+  /// count without decoding the queue.
+  Future<int> getPendingOperationCount(String userId) async => (await getPendingOperations(userId)).length;
+
   /// Add a new pending operation to the queue.
   Future<void> addPendingOperation(
     String userId,
@@ -136,6 +154,14 @@ abstract class LocalAdapter<T extends DatumEntityInterface> {
 
   /// Remove a pending operation from the queue after it has been synced.
   Future<void> removePendingOperation(String operationId);
+
+  /// Removes the queued operations [operationIds]. A store overrides it to
+  /// remove them in one write.
+  Future<void> removePendingOperations(List<String> operationIds) async {
+    for (final id in operationIds) {
+      await removePendingOperation(id);
+    }
+  }
 
   /// Retrieve metadata about the user's sync state.
   Future<DatumSyncMetadata?> getSyncMetadata(String userId);
@@ -148,6 +174,13 @@ abstract class LocalAdapter<T extends DatumEntityInterface> {
 
   /// Persist the new schema version to the database.
   Future<void> setStoredSchemaVersion(int version);
+
+  /// The store's migration history, oldest first: every migration step that
+  /// was applied to it or that failed. Persisted next to the data.
+  Future<List<MigrationRecord>> getMigrationHistory();
+
+  /// Appends [record] to the migration history.
+  Future<void> recordMigration(MigrationRecord record);
 
   /// Fetch all data for a user as a list of raw maps.
   /// This is used during schema migrations to avoid deserialization issues.

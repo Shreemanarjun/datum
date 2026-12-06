@@ -14,7 +14,6 @@ This document tracks planned improvements and future directions for the **Datum*
 ## 3. Performance & scaling
 - [x] **Batch Operations**: Support for batch push/pull in adapters and sync engine ✅ **COMPLETE** (Includes comprehensive test suite with 14 edge case scenarios and 100% pass rate)
 - [x] **LRU Cache**: Size-limited caching in `DatumManager` to prevent memory bloat. ✅ **COMPLETE**
-- [x] **Full Isolate Syncing**: Offloading the entire synchronizer to a background Isolate. ✅ **COMPLETE**
 
 ## 4. Advanced Sync Logic
 - [x] **Conflict Resolution Strategies**: Initial support for CRDT-based merging implemented via `VectorClock` and `DatumEntityInterface.merge()`.

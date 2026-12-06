@@ -30,10 +30,20 @@ TestEntity _entity(String id, {String name = 'n', DateTime? modifiedAt}) => Test
       version: 1,
     );
 
+/// A remote that cannot tell its clock.
+class _ClocklessRemote extends HttpRemoteAdapter<TestEntity> {
+  _ClocklessRemote(Uri baseUri) : super(baseUri: baseUri, fromMap: TestEntity.fromJson);
+
+  @override
+  Future<DateTime?> remoteNow() async => null;
+}
+
+// Scenarios: sync.delta (packages/datum/doc/SYNC_SCENARIOS.md)
 void main() {
   late LocalSyncServer server;
   late DatumManager<TestEntity> manager;
   late InMemoryLocalAdapter<TestEntity> local;
+  final managers = <DatumManager<TestEntity>>[];
 
   /// Entity-list GET requests that carried a modifiedSince watermark.
   List<Uri> deltaPulls() => server.requestUris.where((u) => u.path == '/entities' && u.queryParameters.containsKey('modifiedSince')).toList();
@@ -41,16 +51,27 @@ void main() {
   /// Entity-list GET requests without a watermark (full pulls).
   List<Uri> fullPulls() => server.requestUris.where((u) => u.path == '/entities' && !u.queryParameters.containsKey('modifiedSince')).toList();
 
-  Future<void> setUpManager({DatumConfig<TestEntity>? config}) async {
-    local = InMemoryLocalAdapter<TestEntity>(fromMap: TestEntity.fromJson);
-    manager = DatumManager<TestEntity>(
-      localAdapter: local,
-      remoteAdapter: HttpRemoteAdapter<TestEntity>(baseUri: server.baseUri, fromMap: TestEntity.fromJson),
+  /// A device with its own local store, syncing with the server.
+  Future<(DatumManager<TestEntity>, InMemoryLocalAdapter<TestEntity>)> device({DatumConfig<TestEntity>? config, HttpRemoteAdapter<TestEntity>? remote}) async {
+    final store = InMemoryLocalAdapter<TestEntity>(fromMap: TestEntity.fromJson);
+    final device = DatumManager<TestEntity>(
+      localAdapter: store,
+      remoteAdapter: remote ?? HttpRemoteAdapter<TestEntity>(baseUri: server.baseUri, fromMap: TestEntity.fromJson),
       connectivity: _connected(),
       datumConfig: config ?? const DatumConfig<TestEntity>(),
     );
-    await manager.initialize();
+    await device.initialize();
+    managers.add(device);
+    return (device, store);
   }
+
+  Future<void> setUpManager({DatumConfig<TestEntity>? config}) async => (manager, local) = await device(config: config);
+
+  /// How far the latest delta pull's watermark on the wire is behind [clock].
+  Duration watermarkAge(DateTime clock) => clock.difference(DateTime.parse(deltaPulls().last.queryParameters['modifiedSince']!));
+
+  /// The default 5 minute overlap and nothing more.
+  final justTheOverlap = allOf(greaterThanOrEqualTo(const Duration(minutes: 5)), lessThan(const Duration(minutes: 6)));
 
   setUp(() async {
     server = LocalSyncServer();
@@ -58,7 +79,10 @@ void main() {
   });
 
   tearDown(() async {
-    await manager.dispose();
+    for (final device in managers) {
+      await device.dispose();
+    }
+    managers.clear();
     await server.stop();
   });
 
@@ -143,6 +167,71 @@ void main() {
 
     expect(deltaPulls(), isEmpty);
     expect(fullPulls().length, greaterThanOrEqualTo(2));
+  });
+
+  test('forceFullSync pulls everything even on a delta-capable adapter', () async {
+    await setUpManager();
+    await manager.synchronize('u1'); // first sync: full, sets the watermark
+    final fullBefore = fullPulls().length;
+
+    await manager.synchronize('u1', options: const DatumSyncOptions(forceFullSync: true));
+
+    expect(fullPulls().length, fullBefore + 1, reason: 'a forced sync must re-read everything');
+    expect(deltaPulls(), isEmpty);
+  });
+
+  test('a server that can no longer serve the watermark (410) gets a full pull instead of a failed sync', () async {
+    await setUpManager();
+    await manager.synchronize('u1'); // full; sets the watermark
+    server.seed('u1', _entity('late', name: 'arrived').toDatumMap(target: MapTarget.remote));
+    server.pokeMetadata('u1');
+    final fullBefore = fullPulls().length;
+    server.expireFeedsOnce = true;
+
+    final result = await manager.synchronize('u1');
+
+    expect(result.failedCount, 0);
+    expect(deltaPulls(), hasLength(1), reason: 'the delta read was attempted and refused');
+    expect(fullPulls().length, fullBefore + 1, reason: 'then everything was read again');
+    expect((await local.read('late', userId: 'u1'))?.name, 'arrived');
+
+    // The next cycle is incremental again.
+    server.pokeMetadata('u1');
+    await manager.synchronize('u1');
+    expect(deltaPulls(), hasLength(2));
+  });
+
+  for (final (label, offset) in [('behind', const Duration(minutes: -20)), ('ahead of', const Duration(minutes: 20))]) {
+    test('a server clock 20 minutes $label the device hides no row from a delta pull', () async {
+      server.clockOffset = offset;
+      final (a, _) = await device();
+      final (b, bLocal) = await device();
+      await b.synchronize('u1'); // full; stores the watermark
+      expect(deltaPulls(), isEmpty);
+
+      // Each row reaches the server after B's last pull.
+      for (final id in ['first', 'second']) {
+        await a.push(item: _entity(id), userId: 'u1');
+        expect((await a.synchronize('u1')).failedCount, 0);
+
+        await b.synchronize('u1');
+
+        expect((await bLocal.read(id, userId: 'u1'))?.id, id, reason: 'a row received after the last pull must not be skipped');
+        expect(watermarkAge(server.now), justTheOverlap, reason: 'the watermark is on the server clock');
+      }
+    });
+  }
+
+  test('a remote that does not report its clock keeps the device-clock watermark', () async {
+    final (b, bLocal) = await device(remote: _ClocklessRemote(server.baseUri));
+    await b.synchronize('u1');
+    server.seed('u1', _entity('late').toDatumMap(target: MapTarget.remote));
+
+    await b.synchronize('u1');
+
+    expect(watermarkAge(DateTime.now()), justTheOverlap);
+    expect(server.requestLog, isNot(contains('GET /time')));
+    expect((await bLocal.read('late', userId: 'u1'))?.id, 'late');
   });
 
   test('detectRemoteDeletions forces full pulls (needs the complete remote id set)', () async {

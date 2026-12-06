@@ -133,8 +133,6 @@ final config = DatumConfig<Task>(
   // when data changes via sync/realtime outside the manager)
   enableQueryCache: true,
   maxQueryCacheSize: 200,
-  maxRelationshipQueryCacheSize: 200,
-  maxEntityExistenceCacheSize: 1000,
 
   // Skip the O(n) re-hash of the local dataset on idle sync cycles
   // (on by default — disable only if something writes out-of-band)
@@ -260,19 +258,14 @@ await manager.synchronize(
 
 **Symptoms:** App becomes unresponsive during synchronization
 
-**Background Processing Solutions:**
-```dart
-// Offload the whole sync cycle to a background isolate.
-// (Adapters must be sendable / able to re-establish connections.)
-final isolateConfig = DatumConfig<Task>(
-  useIsolateSync: true,
-);
+**What runs where:**
 
-// Or run just the queue processing through an isolate strategy
+The engine works on the calling isolate in slices of a few milliseconds and yields between them: a large store is hashed a page at a time. Network calls are asynchronous. To keep storage off that isolate too, use `IsolatedSqliteLocalAdapter` or `IsolatedHiveLocalAdapter`.
+
+```dart
+// Upload several operations at once, so the sync ends sooner
 final strategyConfig = DatumConfig<Task>(
-  syncExecutionStrategy: const IsolateStrategy(
-    ParallelStrategy(batchSize: 10),
-  ),
+  syncExecutionStrategy: const ParallelStrategy(batchSize: 10),
 );
 ```
 

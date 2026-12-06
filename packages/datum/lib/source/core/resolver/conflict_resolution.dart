@@ -1,6 +1,7 @@
 import 'dart:async';
 
-import 'package:datum/datum.dart';
+import 'package:datum/source/core/models/conflict_context.dart';
+import 'package:datum/source/core/models/datum_entity.dart';
 import 'package:equatable/equatable.dart';
 
 /// Strategies used when resolving conflicts.
@@ -122,6 +123,11 @@ class DatumConflictResolution<T extends DatumEntityInterface> extends Equatable 
 }
 
 /// Base interface for components that resolve synchronization conflicts.
+///
+/// A conflict is two edits of the same row made without seeing each other:
+/// an unsynced local edit of a row that changed remotely, the same version
+/// with different content, or concurrent vector clocks. The resolver's
+/// decision replaces whatever was queued for the row.
 abstract class DatumConflictResolver<T extends DatumEntityInterface> {
   /// A descriptive name for the resolver strategy (e.g., "LastWriteWins").
   String get name;

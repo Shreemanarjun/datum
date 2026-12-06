@@ -32,7 +32,7 @@ final config = DatumConfig<Task>(
   deleteBehavior: DeleteBehavior.softDelete, // or hardDelete (default)
 
   // Sync behavior
-  defaultSyncDirection: SyncDirection.pushThenPull,
+  defaultSyncDirection: SyncDirection.pullThenPush, // the default
   syncTimeout: Duration(seconds: 30),
   defaultSyncOptions: DatumSyncOptions<Task>(
     forceFullSync: false,
@@ -175,8 +175,8 @@ final config = DatumConfig<Task>(
 
 Control the order and type of synchronization:
 
-- **`SyncDirection.pushThenPull`**: Push local changes first, then pull remote changes (default)
-- **`SyncDirection.pullThenPush`**: Pull remote changes first, then push local changes
+- **`SyncDirection.pullThenPush`**: Pull remote changes first, then push local changes (default). The device looks at the remote before it uploads, so conflicting edits reach the resolver.
+- **`SyncDirection.pushThenPull`**: Push local changes first, then pull remote changes (the last upload wins)
 - **`SyncDirection.pushOnly`**: Only push local changes to remote
 - **`SyncDirection.pullOnly`**: Only pull remote changes to local
 
@@ -329,10 +329,6 @@ final config = DatumConfig(
 
   // Local-only/system user IDs that must never be auto-discovered or synced
   excludedSyncUserIds: {'automatic-system'},
-
-  // Offload the entire sync cycle to a background isolate. Requires adapters
-  // that can be sent to (or re-established in) another isolate.
-  useIsolateSync: false,
 );
 ```
 
@@ -342,7 +338,6 @@ final config = DatumConfig(
 - **`enableMetadataHashCache`**: Keeps sync-metadata hashing O(1) for idle cycles. Disable only if something writes to local storage completely out-of-band.
 - **`enableDeltaSync`** / **`deltaSyncOverlap`**: Incremental pulls fetch only entities modified since the last sync watermark. First syncs and `detectRemoteDeletions` cycles still perform full pulls.
 - **`excludedSyncUserIds`**: Explicit `synchronize(userId)` calls for excluded users are skipped too.
-- **`useIsolateSync`**: Runs synchronization off the main isolate.
 
 ## Entity-Specific Configuration
 
@@ -456,7 +451,6 @@ Control how long recent changes are cached to prevent duplicates:
 final config = DatumConfig(
   changeCacheDuration: Duration(minutes: 1),        // Cache changes for 1 minute
   maxChangeCacheSize: 1000,                         // Bound the cache size
-  changeCacheCleanupInterval: Duration(seconds: 30), // Periodic cleanup
 );
 ```
 
@@ -737,7 +731,6 @@ final productionConfig = DatumConfig(
   syncTimeout: Duration(minutes: 5),
   changeCacheDuration: Duration(minutes: 2),
   maxChangeCacheSize: 2000,
-  changeCacheCleanupInterval: Duration(minutes: 5),
   remoteSyncBatchSize: 200,
   remoteStreamBatchSize: 100,
   progressEventFrequency: 100,
@@ -755,7 +748,6 @@ final lowMemoryConfig = DatumConfig(
   syncTimeout: Duration(minutes: 2),
   changeCacheDuration: Duration(seconds: 30),
   maxChangeCacheSize: 200,
-  changeCacheCleanupInterval: Duration(seconds: 30),
   remoteSyncBatchSize: 25,
   remoteStreamBatchSize: 10,
   progressEventFrequency: 10,

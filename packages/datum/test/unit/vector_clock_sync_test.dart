@@ -1,17 +1,36 @@
 import 'package:datum/datum.dart';
+import 'package:signals_core/signals_core.dart';
 import 'package:test/test.dart';
 import 'package:mocktail/mocktail.dart';
 import '../test_utils/test_datum_entity.dart';
 import 'dart:async';
-import 'package:rxdart/rxdart.dart';
+import '../mocks/forward_bulk_writes.dart';
 
-class MockLocalAdapter<T extends DatumEntityInterface> extends Mock implements LocalAdapter<T> {}
+class MockLocalAdapter<T extends DatumEntityInterface> extends Mock with ForwardBulkWrites<T> implements LocalAdapter<T> {}
 
 class MockRemoteAdapter<T extends DatumEntityInterface> extends Mock implements RemoteAdapter<T> {}
 
 class MockConnectivityChecker extends Mock implements DatumConnectivityChecker {}
 
-class MockQueueManager<T extends DatumEntityInterface> extends Mock implements QueueManager<T> {}
+class MockQueueManager<T extends DatumEntityInterface> extends Mock implements QueueManager<T> {
+  // The count and the bulk removal follow `getPending` and `dequeue`, which
+  // the tests stub and verify.
+  @override
+  Future<int> getPendingCount(String userId) async => (await getPending(userId)).length;
+
+  @override
+  int get removed => 0;
+
+  @override
+  Future<List<DatumSyncOperation<T>>> getPendingPage(String userId, {required int limit, int offset = 0}) async => (await getPending(userId)).skip(offset).toList();
+
+  @override
+  Future<void> dequeueAll(List<String> operationIds) async {
+    for (final id in operationIds) {
+      await dequeue(id);
+    }
+  }
+}
 
 void main() {
   group('VectorClock Sync Integration', () {
@@ -39,6 +58,7 @@ void main() {
       remoteAdapter = MockRemoteAdapter<TestDatumEntity>();
       connectivity = MockConnectivityChecker();
       queueManager = MockQueueManager<TestDatumEntity>();
+      when(() => queueManager.revision).thenReturn(0);
 
       when(() => connectivity.isConnected).thenAnswer((_) async => true);
 
@@ -52,16 +72,14 @@ void main() {
         config: const DatumConfig<TestDatumEntity>(),
         connectivityChecker: connectivity,
         eventController: StreamController<DatumSyncEvent<TestDatumEntity>>.broadcast(),
-        statusSubject: BehaviorSubject.seeded(DatumSyncStatusSnapshot.initial('user-1')),
-        metadataSubject: BehaviorSubject.seeded(const DatumSyncMetadata(userId: 'user-1')),
-        isolateHelper: const IsolateHelper(),
+        statusSignal: signal(DatumSyncStatusSnapshot.initial('user-1')),
+        metadataSignal: signal<DatumSyncMetadata?>(const DatumSyncMetadata(userId: 'user-1')),
         localObservers: [],
         globalObservers: [],
         deviceId: 'device-1',
       );
 
       when(() => queueManager.getPending(any())).thenAnswer((_) async => []);
-      when(() => queueManager.getPendingCount(any())).thenAnswer((_) async => 0);
       when(() => localAdapter.getSyncMetadata(any())).thenAnswer((_) async => null);
       when(() => remoteAdapter.getSyncMetadata(any())).thenAnswer((_) async => null);
       when(() => localAdapter.getLastSyncResult(any())).thenAnswer((_) async => null);
@@ -172,7 +190,7 @@ void main() {
       verifyNever(() => localAdapter.update(any()));
     });
 
-    test('keeps the newer local on equal versions AND queues a push-back so the remote converges', () async {
+    test('keeps the newer local on equal versions AND queues it one version above the remote row so the remote converges', () async {
       // Same version + divergent content = concurrent edits (the most common
       // concurrency signature without vector clocks). The old behavior
       // silently skipped the row, stranding the winner on this device
@@ -189,12 +207,16 @@ void main() {
         return [];
       });
       when(() => localAdapter.update(any())).thenAnswer((_) async => remoteItem);
+      when(() => localAdapter.patch(id: '1', delta: any(named: 'delta', that: containsPair('version', 2)), userId: 'user-1')).thenAnswer((_) async => localItem.copyWith(version: 2));
       when(() => queueManager.enqueue(any())).thenAnswer((_) async {});
 
       await engine.synchronize('user-1', options: const DatumSyncOptions(direction: SyncDirection.pullOnly));
 
       verifyNever(() => localAdapter.update(any()));
-      verify(() => queueManager.enqueue(any())).called(1);
+      // Uploaded at the remote row's own version, the winner would pass for
+      // unchanged on a device whose edit started from that row.
+      final queued = verify(() => queueManager.enqueue(captureAny())).captured.single as DatumSyncOperation<TestDatumEntity>;
+      expect((queued.data?.value, queued.data?.version, queued.baseVersion), ('local', 2, 1));
     });
 
     test('DOES overwrite when clocks are null and remote modifiedAt is newer', () async {
