@@ -73,7 +73,8 @@ void main() {
         localAdapter: localAdapter,
         remoteAdapter: MockRemoteAdapter<NonRelationalTestEntity>(),
         connectivity: const OnlineConnectivity(),
-        datumConfig: const DatumConfig<NonRelationalTestEntity>(enableLogging: false),
+        // The mock store has no fromJson for this entity, so it cannot patch a tombstone in.
+        datumConfig: const DatumConfig<NonRelationalTestEntity>(enableLogging: false, deleteBehavior: DeleteBehavior.hardDelete),
       );
       await manager.initialize();
     });

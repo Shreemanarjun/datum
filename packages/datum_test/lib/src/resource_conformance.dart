@@ -201,7 +201,8 @@ void _memoryAndStorageTests(LocalSyncServer server, Future<LocalAdapter<Conforma
     // A leak grows the same every window (2,400 writes each); the JIT's own
     // code metadata tapers off. ~0.2 KB retained per write crosses this.
     expect(second, lessThan(512), reason: 'heap grew $first KB, then $second KB per 60 cycles');
-  });
+    // 7,200 commits to a file: half a minute on a slow disk.
+  }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('repeated edits of the same rows do not grow rows, queue or stored size', () async {
     final manager = await _boot(await createLocal(), server);

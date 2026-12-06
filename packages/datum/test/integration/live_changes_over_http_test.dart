@@ -105,7 +105,8 @@ void main() {
         localAdapter: local,
         remoteAdapter: (i == 2 ? CursorHttpRemoteAdapter<TestEntity>.new : HttpRemoteAdapter<TestEntity>.new)(baseUri: server.baseUri, fromMap: TestEntity.fromJson, liveChanges: true, liveChangesUserId: _user),
         connectivity: _connected(),
-        datumConfig: DatumConfig<TestEntity>(enableLogging: false, defaultConflictResolver: resolver, remoteEventDebounceTime: const Duration(milliseconds: 10)),
+        // Hard deletes: the feed's delete events are part of what these tests follow.
+        datumConfig: DatumConfig<TestEntity>(enableLogging: false, defaultConflictResolver: resolver, remoteEventDebounceTime: const Duration(milliseconds: 10), deleteBehavior: DeleteBehavior.hardDelete),
       );
       await manager.initialize();
       devices.add(_Device('ABC'[i], manager, local));

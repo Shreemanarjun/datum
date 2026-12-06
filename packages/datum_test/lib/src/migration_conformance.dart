@@ -455,7 +455,8 @@ void _queuedOperationTests({
     connectivity.setOnline(false);
     await manager.push(item: ConformanceEntity.make('d', name: 'name-d', value: 4), userId: user);
     await manager.push(item: (await adapter.read('a', userId: user))!.copyWith(name: 'edited-a'), userId: user);
-    await manager.delete(id: 'b', userId: user);
+    // A hard delete: the queue then holds one operation of each kind.
+    await manager.delete(id: 'b', userId: user, behavior: DeleteBehavior.hardDelete);
     await manager.push(item: (await adapter.read('c', userId: user))!.copyWith(name: 'edited-c'), userId: user);
     final last = (await adapter.getPendingOperations(user)).last;
     await adapter.addPendingOperation(user, last.copyWith(parkedError: 'rejected', retryCount: 2));

@@ -12,7 +12,7 @@ Full details in the [package changelog](https://pub.dev/packages/datum/changelog
 - **Faster.** Against 1.1.0: `push` x500 86% faster, `watchAll` under a write burst 99%, a sync after one write ~100%. The first sync of a 20,000-row store never holds a frame.
 - **Guarded uploads.** A remote with `GuardedWriteCapable` refuses a stale edit; the engine resolves it in the same sync.
 - **State as signals.** Sync status, health and metadata are `signals_core` signals; the streams are views of them.
-- **Breaking.** Sync is `pullThenPush` by default, `cascadeDelete` replaces the cascade builder, `useIsolateSync` and `IsolateStrategy` are removed.
+- **Breaking.** Sync is `pullThenPush` by default, a delete is a soft delete (a tombstone that syncs) by default, `cascadeDelete` replaces the cascade builder, `useIsolateSync` and `IsolateStrategy` are removed.
 
 ## 1.1.0
 

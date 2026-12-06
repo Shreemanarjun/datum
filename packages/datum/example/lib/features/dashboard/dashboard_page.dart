@@ -78,6 +78,14 @@ class DashboardPage extends StatelessWidget {
   }
 }
 
+/// The app's sections, in the order of [DashboardPage]'s tabs.
+const _sections = [
+  ('Overview', LucideIcons.layoutDashboard),
+  ('Tasks', LucideIcons.listTodo),
+  ('Paint Canvas', LucideIcons.palette),
+  ('Settings', LucideIcons.settings),
+];
+
 class _Sidebar extends StatelessWidget {
   final int activeIndex;
   final ValueChanged<int> onNavItemTapped;
@@ -133,30 +141,13 @@ class _Sidebar extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 12),
               child: Column(
                 children: [
-                  _SidebarItem(
-                    label: 'Overview',
-                    icon: LucideIcons.layoutDashboard,
-                    isActive: activeIndex == 0,
-                    onTap: () => onNavItemTapped(0),
-                  ),
-                  _SidebarItem(
-                    label: 'Tasks',
-                    icon: LucideIcons.listTodo,
-                    isActive: activeIndex == 1,
-                    onTap: () => onNavItemTapped(1),
-                  ),
-                  _SidebarItem(
-                    label: 'Paint Canvas',
-                    icon: LucideIcons.palette,
-                    isActive: activeIndex == 2,
-                    onTap: () => onNavItemTapped(2),
-                  ),
-                  _SidebarItem(
-                    label: 'Settings',
-                    icon: LucideIcons.settings,
-                    isActive: activeIndex == 3,
-                    onTap: () => onNavItemTapped(3),
-                  ),
+                  for (final (i, (label, icon)) in _sections.indexed)
+                    _SidebarItem(
+                      label: label,
+                      icon: icon,
+                      isActive: activeIndex == i,
+                      onTap: () => onNavItemTapped(i),
+                    ),
                 ],
               ),
             ),
@@ -242,26 +233,13 @@ class _BottomNav extends StatelessWidget {
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceAround,
             children: [
-              _BottomNavItem(
-                icon: LucideIcons.layoutDashboard,
-                isActive: activeIndex == 0,
-                onTap: () => onNavItemTapped(0),
-              ),
-              _BottomNavItem(
-                icon: LucideIcons.listTodo,
-                isActive: activeIndex == 1,
-                onTap: () => onNavItemTapped(1),
-              ),
-              _BottomNavItem(
-                icon: LucideIcons.palette,
-                isActive: activeIndex == 2,
-                onTap: () => onNavItemTapped(2),
-              ),
-              _BottomNavItem(
-                icon: LucideIcons.settings,
-                isActive: activeIndex == 3,
-                onTap: () => onNavItemTapped(3),
-              ),
+              for (final (i, (label, icon)) in _sections.indexed)
+                _BottomNavItem(
+                  label: label,
+                  icon: icon,
+                  isActive: activeIndex == i,
+                  onTap: () => onNavItemTapped(i),
+                ),
             ],
           ),
         ),
@@ -271,11 +249,13 @@ class _BottomNav extends StatelessWidget {
 }
 
 class _BottomNavItem extends StatelessWidget {
+  final String label;
   final IconData icon;
   final bool isActive;
   final VoidCallback onTap;
 
   const _BottomNavItem({
+    required this.label,
     required this.icon,
     required this.isActive,
     required this.onTap,
@@ -285,6 +265,7 @@ class _BottomNavItem extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = ShadTheme.of(context);
     return IconButton(
+      tooltip: label,
       icon: Icon(
         icon,
         color: isActive

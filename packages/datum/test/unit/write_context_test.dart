@@ -94,6 +94,8 @@ void main() {
       connectivity: checker,
       datumConfig: DatumConfig<TestEntity>(
         enableLogging: false,
+        // A hard delete, so that a delete call reaches the remote too.
+        deleteBehavior: DeleteBehavior.hardDelete,
         errorRecoveryStrategy: DatumErrorRecoveryStrategy(shouldRetry: (e) async => e is NetworkException, backoffStrategy: const FixedBackoff(delay: Duration(hours: 1))),
       ),
     );

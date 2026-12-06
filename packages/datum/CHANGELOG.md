@@ -5,6 +5,7 @@ Faster syncs, guarded uploads, state as signals. Numbers: `benchmark/README.md`.
 ### Breaking
 
 - `DatumConfig.defaultSyncDirection` is `pullThenPush` (`pushThenPull` keeps the old order). A resolver's winner replaces the edits queued for that row.
+- `DatumConfig.deleteBehavior` is `softDelete`: a delete reaches the other devices as a tombstone. With `hardDelete` a device that was offline never learned of it. An entity whose map does not keep `isDeleted` is still removed.
 - A conflict is only an unsynced local edit against a row changed since that edit, one version with different content, or concurrent vector clocks.
 - `cascadeDelete(id:, userId:, options:)` returns `CascadeResult`; `deleteCascade`, `CascadeDeleteBuilder` and `CascadeDeleteResult` are removed.
 - Renamed or reshaped: `TimeoutException` is `DatumTimeoutException`; `watchById(id, {userId})`; `Relation.getRelatedManager()` returns `RelatedSource<T>`; `AuthError(needsSignIn:)` is a new `DatumError` case.
@@ -42,6 +43,7 @@ Faster syncs, guarded uploads, state as signals. Numbers: `benchmark/README.md`.
 - `DatumSyncMetadata.devices` lists every device of the account: each sync replaced the list with its own device.
 - `backoffStrategy`, `includeDeletes`, `resolveConflicts` and `overrideBatchSize` were ignored. Soft deletes assumed camelCase keys; the default `diff` sent local-format values.
 - A failed or cancelled cascade delete still announced the entity as deleted. `stopAutoSync()` and `dispose()` during a sync.
+- Deleting a row that is already deleted does nothing (it wrote a newer tombstone); a hard delete of a tombstone removes it on the remote too.
 - Cascade delete: two relations of one entity to the same child type (notes by author, notes by reviewer) got each other's rows.
 - A live row the feed cannot place always leads to a pull: the sync it started was skipped when the remote's sync metadata had not changed.
 

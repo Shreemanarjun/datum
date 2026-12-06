@@ -31,8 +31,12 @@ class _SimpleDatumPageState extends State<SimpleDatumPage> with GlobalHelper {
   late final _tasks = streamSignal<List<Task>>(() {
     final userId = _userId.value;
     if (userId == null) return const Stream.empty();
-    return Datum.manager<Task>()
-        .watchAll(userId: userId, includeInitialData: true);
+    // Newest first: a new task shows at the top, on every device.
+    return Datum.manager<Task>().watchQuery(
+      const DatumQuery(
+          sorting: [SortDescriptor('createdAt', descending: true)]),
+      userId: userId,
+    );
   });
   late final _pendingIds = streamSignal<Set<String>>(() {
     final userId = _userId.value;
@@ -190,6 +194,7 @@ class _SimpleDatumPageState extends State<SimpleDatumPage> with GlobalHelper {
       backgroundColor: theme.colorScheme.background,
       floatingActionButton: FloatingActionButton(
         onPressed: _createTask,
+        tooltip: 'Add task',
         backgroundColor: theme.colorScheme.primary,
         child: Icon(Icons.add, color: theme.colorScheme.primaryForeground),
       ),

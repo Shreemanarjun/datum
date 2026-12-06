@@ -1348,7 +1348,8 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
   /// resolving nested relation paths.
   Future<void> _fetchAndStitchRelations(List<T> entities, List<String> relations, DataSource source, String? userId) => _relationLoader.fetchAndStitchRelations(entities, relations, source, userId);
 
-  /// Deletes [id] locally and remotely; [behavior] overrides [DatumConfig.deleteBehavior].
+  /// Deletes [id] locally and remotely; [behavior] overrides
+  /// [DatumConfig.deleteBehavior]. False when there was nothing to delete.
   Future<bool> delete({
     required String id,
     required String userId,
@@ -1360,8 +1361,10 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     // Check for user switch before proceeding.
     await _syncEngineInstance.checkForUserSwitch(userId);
 
+    final soft = (behavior ?? config.deleteBehavior) == DeleteBehavior.softDelete;
     final existing = await localAdapter.read(id, userId: userId);
-    if (existing == null) {
+    // A tombstone is deleted already: only a hard delete removes it.
+    if (existing == null || (soft && existing.isDeleted)) {
       _logger.debug(
         'Entity $id does not exist for user $userId, skipping delete',
       );
@@ -1375,16 +1378,13 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     for (final weakObserver in _globalObservers) {
       weakObserver.target?.onDeleteStart(id);
     }
-    // Use the provided behavior or fall back to the configured delete behavior
-    final T entityForEvent;
-    if ((behavior ?? config.deleteBehavior) == DeleteBehavior.softDelete) {
-      entityForEvent = await _softDeleteLocally(existing, userId);
-    } else {
-      if (!await _hardDeleteLocally(existing, userId)) {
-        _notifyDeleteEnd(id, success: false);
-        return false;
-      }
-      entityForEvent = existing;
+    final entityForEvent = soft ? await _softDeleteLocally(existing, userId) : existing;
+    // Removed for real: every hard delete, and the soft delete of an entity
+    // whose map does not keep `isDeleted` (it cannot be a tombstone).
+    final removed = !soft || !entityForEvent.isDeleted;
+    if (removed && !await _hardDeleteLocally(entityForEvent, userId)) {
+      _notifyDeleteEnd(id, success: false);
+      return false;
     }
 
     _logger.debug('Notifying observers of onDeleteEnd for $id');
@@ -1392,12 +1392,11 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     if (source == DataSource.local || forceRemoteSync) {
       // A soft delete syncs as its tombstone (an update), so other devices
       // see `isDeleted` instead of the row silently vanishing remotely.
-      final soft = entityForEvent.isDeleted;
       await _enqueueSized(_createOperation(
         userId: userId,
-        type: soft ? DatumOperationType.update : DatumOperationType.delete,
+        type: removed ? DatumOperationType.delete : DatumOperationType.update,
         entityId: id,
-        data: soft ? entityForEvent : null,
+        data: removed ? null : entityForEvent,
         baseVersion: existing.version,
       ));
     }
