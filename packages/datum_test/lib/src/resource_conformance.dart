@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:developer' show Service;
 import 'dart:io' show ProcessInfo;
 import 'dart:isolate' show Isolate;
@@ -261,29 +260,30 @@ void _networkAndLoopTests(LocalSyncServer server, Future<LocalAdapter<Conformanc
 const _frame = Duration(milliseconds: 16);
 
 /// How many times slower than the machine the budgets were set on (an Apple
-/// M1 Pro, 23.3 ms) this one does a fixed piece of work; never under 1.
-/// Budgets scale by it: a shared CI runner still fails a stall that grows
+/// M1 Pro: 11 ms) this one decodes a queue of 2,000 operations; never under
+/// 1. Budgets scale by it: a shared CI runner still fails a stall that grows
 /// with the data, and passes one that is only its own slowness.
 final double _slowdown = () {
-  final rows = [
-    for (var i = 0; i < 2000; i++) {'id': 'r$i', 'name': 'n$i', 'value': i, 'at': '2026-01-01T00:00:00.000Z'}
+  final queue = [
+    for (var i = 0; i < 2000; i++)
+      DatumSyncOperation<ConformanceEntity>(id: 'op$i', userId: _u1, entityId: 'r$i', type: DatumOperationType.create, timestamp: DateTime.utc(2026), data: _item('r$i')).toMap()
   ];
   var best = const Duration(days: 1);
-  for (var run = 0; run < 5; run++) {
+  for (var run = 0; run < 8; run++) {
     final watch = Stopwatch()..start();
-    for (var i = 0; i < 10; i++) {
-      jsonDecode(jsonEncode(rows));
+    for (final op in queue) {
+      DatumSyncOperation<ConformanceEntity>.fromMap(op, ConformanceEntity.fromMap);
     }
     if (watch.elapsed < best) best = watch.elapsed;
   }
-  return best.inMicroseconds > 23300 ? best.inMicroseconds / 23300 : 1.0;
+  return best.inMicroseconds > 11000 ? best.inMicroseconds / 11000 : 1.0;
 }();
 
 // The smallest of three runs is checked: one GC pause or a busy machine can stretch a single gap.
 void _expectNotHeld(String what, List<Duration> stalls, [Duration bound = _frame]) {
   final budget = bound * _slowdown;
   // ignore: avoid_print
-  print('[resource] $what: longest event-loop stall of each run ${[for (final s in stalls) (s.inMicroseconds / 1000).toStringAsFixed(1)]} ms (budget ${(budget.inMicroseconds / 1000).toStringAsFixed(1)} ms)');
+  print('[resource] $what: longest event-loop stall of each run ${[for (final s in stalls) (s.inMicroseconds / 1000).toStringAsFixed(1)]} ms (budget ${(budget.inMicroseconds / 1000).toStringAsFixed(1)} ms, machine x${_slowdown.toStringAsFixed(2)})');
   expect(stalls.reduce((a, b) => a < b ? a : b), lessThan(budget), reason: 'longest event-loop stall of each run: $stalls');
 }
 
