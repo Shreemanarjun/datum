@@ -28,12 +28,12 @@ Add `datum_generator` as a dependency (for annotations) and a dev dependency (fo
 
 ```yaml
 dependencies:
-  datum: ^1.1.0
-  datum_generator: ^1.1.0
+  datum: ^2.0.0
+  datum_generator: ^2.0.0
 
 dev_dependencies:
   build_runner: ^2.4.0
-  datum_generator: ^1.1.0
+  datum_generator: ^2.0.0
 ```
 
 Then run:

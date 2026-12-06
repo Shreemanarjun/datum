@@ -12,4 +12,14 @@ void main() {
       expect(file.readAsStringSync(), isNot(contains(datumVersion)), reason: '${file.path} hard-codes the version');
     }
   });
+
+  test('every datum package version written in the content is the current one', () {
+    final pages = Directory('content').listSync(recursive: true).whereType<File>().where((f) => f.path.endsWith('.md'));
+    final written = [
+      for (final page in pages)
+        for (final match in RegExp(r'\bdatum\w*: \^(\S+)').allMatches(page.readAsStringSync())) (page.path, match[1]),
+    ];
+    expect(written, isNotEmpty);
+    expect(written.where((w) => w.$2 != datumVersion), isEmpty);
+  });
 }
