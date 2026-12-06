@@ -29,7 +29,7 @@ final config = DatumConfig<Task>(
   initialUserId: () async => 'user123',
 
   // Delete behavior
-  deleteBehavior: DeleteBehavior.softDelete, // or hardDelete (default)
+  deleteBehavior: DeleteBehavior.softDelete, // the default; or hardDelete
 
   // Sync behavior
   defaultSyncDirection: SyncDirection.pullThenPush, // the default
@@ -85,40 +85,41 @@ final config = DatumConfig<Task>(
 Configure how delete operations are handled globally:
 
 ```dart
-// Hard delete (the default): items are removed from local storage immediately
-final hardDeleteConfig = DatumConfig<Task>(
-  deleteBehavior: DeleteBehavior.hardDelete,
-);
-
-// Soft delete: items are marked as deleted locally and removed only after
-// the delete operation has synced — recommended for offline-first apps
+// Soft delete (the default): the row becomes a tombstone that syncs, so
+// every other device learns of the delete
 final softDeleteConfig = DatumConfig<Task>(
   deleteBehavior: DeleteBehavior.softDelete,
+);
+
+// Hard delete: the row is removed here and on the remote at once. A device
+// that was offline keeps its copy unless a live feed or
+// `detectRemoteDeletions` tells it
+final hardDeleteConfig = DatumConfig<Task>(
+  deleteBehavior: DeleteBehavior.hardDelete,
 );
 ```
 
 #### Delete Behavior Options
 
-- **`DeleteBehavior.hardDelete`**: Immediately removes items from local storage (default)
-- **`DeleteBehavior.softDelete`**: Marks items as deleted locally and queues the delete operation for synchronization
-
-#### Hard Delete Behavior
-
-```dart
-// Items are immediately removed from local storage
-await manager.delete(id: 'task123', userId: 'user1');
-// Item is gone from local storage immediately
-// Delete operation is queued for remote sync
-```
+- **`DeleteBehavior.softDelete`** (default): Marks the row as deleted and syncs that mark as a tombstone; reads hide it, `purgeTombstones` removes old ones
+- **`DeleteBehavior.hardDelete`**: Removes the row from local storage and from the remote
 
 #### Soft Delete Behavior
 
 ```dart
-// Items are marked as deleted locally but remain in storage
 await manager.delete(id: 'task123', userId: 'user1');
-// Item remains in local storage with isDeleted = true
-// Delete operation is queued for remote sync
-// Item will be removed after successful sync
+// The row stays in storage with isDeleted = true; reads and watches hide it
+// The tombstone is queued and syncs as an update
+await manager.restore(id: 'task123', userId: 'user1'); // brings it back
+await manager.purgeTombstones('user1'); // removes tombstones older than 30 days
+```
+
+#### Hard Delete Behavior
+
+```dart
+await manager.delete(id: 'task123', userId: 'user1', behavior: DeleteBehavior.hardDelete);
+// The row is gone from local storage
+// A delete operation is queued for the remote
 ```
 
 #### Per-Operation Override
@@ -130,19 +131,19 @@ Override the global delete behavior for specific operations:
 await manager.delete(
   id: 'task123',
   userId: 'user1',
-  behavior: DeleteBehavior.softDelete, // Override global hardDelete setting
+  behavior: DeleteBehavior.softDelete, // overrides a global hardDelete
 );
 
 // Or use the sync method with behavior override
 await manager.deleteAndSync(
   id: 'task123',
   userId: 'user1',
-  behavior: DeleteBehavior.hardDelete, // Override global softDelete setting
+  behavior: DeleteBehavior.hardDelete, // overrides the default softDelete
 );
 ```
 
 <Info>
-**Delete Behavior Choice**: Use `hardDelete` for immediate local cleanup, `softDelete` for guaranteed sync of delete operations.
+**Delete Behavior Choice**: Keep `softDelete` when more than one device uses the data; use `hardDelete` when a row must leave the remote at once.
 </Info>
 
 ### Default Sync Options

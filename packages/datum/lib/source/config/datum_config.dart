@@ -172,7 +172,8 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
   /// Determines how the system handles sync when the app is fully closed and reopened.
   final ColdStartConfig coldStartConfig;
 
-  /// Defines the behavior for delete operations. Defaults to [DeleteBehavior.hardDelete].
+  /// What a delete does. The default, [DeleteBehavior.softDelete], syncs it
+  /// to other devices as a tombstone.
   final DeleteBehavior deleteBehavior;
 
   /// User IDs that must never be auto-discovered for synchronization.
@@ -294,7 +295,7 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
     this.logSamplers = const {},
     this.syncDirectionResolver,
     this.coldStartConfig = const ColdStartConfig(),
-    this.deleteBehavior = DeleteBehavior.hardDelete,
+    this.deleteBehavior = DeleteBehavior.softDelete,
     this.excludedSyncUserIds = const {},
     this.detectRemoteDeletions = false,
     this.enableQueryCache = false,

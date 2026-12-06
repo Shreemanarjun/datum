@@ -1,5 +1,6 @@
 ## 2.0.0
 
+- Migration conformance queues a hard delete by name: the engine's default delete is now a tombstone.
 - The event-loop budgets of the resource suite scale with how fast the machine decodes a 2,000-operation queue: a slower CI runner no longer fails them by its own slowness.
 - `PagedInMemoryRemoteAdapter`, and `runRemoteAdapterConformanceTests` checks that a `PagedReadCapable` adapter's pages add up to `readAll`.
 - `runSyncConformanceMatrix`: the sync-stack suite for one local adapter against four remotes (in-memory, in-memory that guards writes, HTTP by timestamp, HTTP by cursor).

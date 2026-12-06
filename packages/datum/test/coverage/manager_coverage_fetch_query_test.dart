@@ -226,7 +226,7 @@ void main() {
       await manager.push(item: makeEntity('d1'), userId: 'u1');
       localAdapter.deleteReturnsFalse = true;
 
-      final deleted = await manager.delete(id: 'd1', userId: 'u1');
+      final deleted = await manager.delete(id: 'd1', userId: 'u1', behavior: DeleteBehavior.hardDelete);
 
       expect(deleted, isFalse);
       expect(observer.deleteEndCalls, contains(('d1', false)));
@@ -321,7 +321,8 @@ void main() {
       final result = await manager.tryDelete(id: 'e1', userId: 'u1');
       expect(result.isSuccess(), isTrue);
       expect(result.successOrNull, isTrue);
-      expect(await localAdapter.read('e1', userId: 'u1'), isNull);
+      expect(await manager.read('e1', userId: 'u1'), isNull);
+      expect((await localAdapter.read('e1', userId: 'u1'))?.isDeleted, isTrue, reason: 'kept as a tombstone until it has synced');
     });
 
     test('trySynchronize returns Success with a sync result', () async {
