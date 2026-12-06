@@ -1,5 +1,6 @@
 ## 2.0.0
 
+- `IsolatedSqlite` and `IsolatedSqliteLocalAdapter`: the database on a worker isolate, behind the same adapter API. No statement, and no wait for the disk, runs on the UI isolate; one worker backs every table.
 - `readAllPaginated` returns `nextCursor` and pages by primary key: a walk over the table is linear and a row rewritten meanwhile is not read twice. `readAll` walks those pages with pauses.
 - `getPendingOperationCount` is a `COUNT(*)`; `getPendingOperationsPage` reads only its page; `removePendingOperations` is one statement.
 - `getPendingOperations` reads the queue 500 rows at a time and yields while decoding: a 10,000-op queue no longer holds a frame.

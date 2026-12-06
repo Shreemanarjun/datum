@@ -8,7 +8,8 @@ import 'conformance_entity.dart';
 /// Same shape as `runLocalAdapterConformanceTests`: every test gets a freshly
 /// created, initialized adapter for [ConformanceEntity] and disposes it
 /// afterwards. When the adapter mixes in [DeltaSyncCapable], its `readSince`
-/// contract (inclusive watermark, only-changed rows) is verified too.
+/// contract (inclusive watermark, only-changed rows) is verified too, and
+/// with [PagedReadCapable] that its pages add up to `readAll`.
 void runRemoteAdapterConformanceTests({
   required String name,
   required Future<RemoteAdapter<ConformanceEntity>> Function() create,
@@ -143,5 +144,30 @@ void runRemoteAdapterConformanceTests({
         }, reason: 'rows written after the watermark are returned; older rows excluded');
       },
     );
+
+    test('PagedReadCapable.readPage, followed to its end, returns every row of readAll once', () async {
+      if (adapter is! PagedReadCapable<ConformanceEntity>) {
+        markTestSkipped('$name does not mix in PagedReadCapable');
+        return;
+      }
+      final paged = adapter as PagedReadCapable<ConformanceEntity>;
+      for (var i = 0; i < 25; i++) {
+        await adapter.create(make('p${'$i'.padLeft(2, '0')}'));
+      }
+      await adapter.create(make('theirs', userId: 'u2'));
+
+      final seen = <String>[];
+      String? cursor;
+      var pages = 0;
+      do {
+        final page = await paged.readPage(cursor, userId: 'u1');
+        seen.addAll(page.items.map((e) => e.id));
+        cursor = page.nextCursor;
+        expect(++pages, lessThan(100), reason: 'the pages come to an end');
+      } while (cursor != null);
+
+      expect(seen.toSet(), (await adapter.readAll(userId: 'u1')).map((e) => e.id).toSet());
+      expect(seen, hasLength(25), reason: 'no row twice, and none of another user');
+    });
   });
 }

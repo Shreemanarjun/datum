@@ -48,10 +48,4 @@ void main() {
     expect(await manager.read('missing', userId: 'u1'), isNull);
     expect(await manager.read('missing', userId: 'u1'), isNull);
   });
-
-  test('positive existence is still cached (stats reflect it)', () async {
-    local.addLocalItem('u1', TestEntity.create('e1', 'u1', 'exists'));
-    await manager.read('e1', userId: 'u1');
-    expect(manager.getCacheStats()['entity_existence'], greaterThan(0));
-  });
 }

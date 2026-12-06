@@ -1,96 +1,56 @@
 ## 2.0.0
 
-Design notes for the sync rules: `doc/SYNC_ENGINE_AUDIT.md`.
+Faster syncs, guarded uploads, state as signals. Numbers: `benchmark/README.md`.
 
-## Breaking
+### Breaking
 
-- `DatumConfig.defaultSyncDirection` is `pullThenPush`. `pushThenPull` keeps the old order (last push wins).
-- Conflicts: only an unsynced local edit against a row changed since that edit, the same version with different content, or concurrent vector clocks. A newer remote row over an untouched local one is taken; an unchanged remote row leaves the local edit alone.
-- A resolver's winner replaces the edits queued for that row.
-- `AuthError(needsSignIn:)` is a new `DatumError` case (was `UnknownError`).
-- `TimeoutException` is `DatumTimeoutException`.
-- `Relation.getRelatedManager()` returns `RelatedSource<T>`.
-- `watchById(id, {userId, includeDeleted})`: `userId` is named.
-- `LocalAdapter` gains `getMigrationHistory()` and `recordMigration()`.
-- `DatumSyncEngine(statusSignal:, metadataSignal:)` replace the two subjects; `DatumSyncStatusSnapshot` no longer extends `Equatable`.
-- rxdart, `async` and `async_queue` are no longer dependencies.
-- `updateAndSync` is removed (it was `pushAndSync`); `datum.dart` no longer exports the facade's internal file.
-- `cascadeDelete(id:, userId:, options: CascadeOptions(...))` replaces `deleteCascade(id).forUser(userId)...execute()` and `executeCascadeDeleteWithOptions`; it returns `CascadeResult` (`CascadeDeleteResult` and `CascadeDeleteBuilder` are removed).
-- `DatumConfig.useIsolateSync` is removed: it copied the live adapters into the worker isolate and could not work with real stores.
-- `IsolateStrategy` is removed: it could not be sent to an isolate with a real engine. `DatumLogger.getWorkerLogger` and the `logger` argument of `DatumSyncExecutionStrategy.execute` go with it.
+- `DatumConfig.defaultSyncDirection` is `pullThenPush` (`pushThenPull` keeps the old order). A resolver's winner replaces the edits queued for that row.
+- A conflict is only an unsynced local edit against a row changed since that edit, one version with different content, or concurrent vector clocks.
+- `cascadeDelete(id:, userId:, options:)` returns `CascadeResult`; `deleteCascade`, `CascadeDeleteBuilder` and `CascadeDeleteResult` are removed.
+- Renamed or reshaped: `TimeoutException` is `DatumTimeoutException`; `watchById(id, {userId})`; `Relation.getRelatedManager()` returns `RelatedSource<T>`; `AuthError(needsSignIn:)` is a new `DatumError` case.
+- Removed: `updateAndSync` (it was `pushAndSync`), `DatumConfig.useIsolateSync`, `IsolateStrategy`, `IsolateHelper`, `DatumLogger.getWorkerLogger`. rxdart, `async` and `async_queue` are no longer dependencies.
+- Removed: `DatumConfig.maxRelationshipQueryCacheSize`, `maxEntityExistenceCacheSize` and `clearRelationshipCacheForType`. Neither cache was ever read to answer anything.
+- Removed: `DatumConfig.changeCacheCleanupInterval`. The cache of recent changes now forgets the oldest on every write, within `maxChangeCacheSize`.
+- Adapters: `LocalAdapter` gains `getMigrationHistory()` and `recordMigration()`. `DatumSyncEngine` takes `statusSignal:` and `metadataSignal:`; `DatumSyncStatusSnapshot` no longer extends `Equatable`.
 
-## Behavior changes
+### Changed
 
-- `saveMany` saves in slices of 200 rows, each its own local transaction, with a pause between: up to 200 rows are still all-or-nothing, and a bulk import no longer holds the isolate (40,000 rows: 2 s freeze, now 39 ms).
-- Live changes follow the pull rules: late or repeated events are ignored, a conflict with an unsynced edit goes to the resolver. A row a feed cannot place starts a sync (`reason: 'live'`).
-- A delta- or cursor-capable remote is always asked for changes; the "nothing changed" check is only for remotes that re-read everything.
-- `forceFullSync` pulls everything, also on delta and cursor remotes.
-- The `adaptive` cold start runs a normal sync instead of a full re-read.
-- A soft delete syncs as its tombstone; a tombstone for an unknown row is not stored.
-- An expired session pauses sync and resumes on `DatumConfig.authState` (`AuthErrorPolicy.park` keeps the old behaviour).
-- A store newer than `DatumConfig.schemaVersion` is refused when the app versions its schema.
-- A status written again with equal content notifies nobody.
-- `saveMany` and `deleteMany` run in one local transaction: a store that has transactions saves every row or none. `saveMany(userId:)` is optional, like `push`.
-- `cascadeDelete` stops at the first failed step and after `CascadeOptions.timeout` (30 s) unless its options say otherwise; a failure is a `CascadeFailure` with a `CascadeError` code, the blockers and what was deleted.
+- `saveMany` and `deleteMany` write a frame's worth of rows per local transaction and pause between (40,000 rows: 2 s freeze, now 39 ms). `atomic: true` is one transaction: every row or none.
+- Live changes follow the pull rules: late or repeated events are ignored, a conflict with an unsynced edit goes to the resolver.
+- A delta or cursor remote is always asked for changes; `forceFullSync` pulls everything; the `adaptive` cold start runs a normal sync.
+- A soft delete syncs as its tombstone. An expired session pauses sync until `DatumConfig.authState` reports a session.
+- A store newer than `DatumConfig.schemaVersion` is refused. `cascadeDelete` stops at the first failed step and after `CascadeOptions.timeout` (30 s).
 
-## Added
+### Added
 
-- `LocalAdapter.getPendingOperationCount(userId)`, `getPendingOperationsPage(userId, limit:, offset:)` and `removePendingOperations(ids)`, all with default bodies: a store counts the queue without decoding it, hands it out a page at a time and drops an uploaded batch in one write.
-- State as signals: `statusSignal`, `healthSignal`, `metadataSignal`, `nextSyncTimeSignal` on `DatumManager`; `statusesSignal`, `metricsSignal`, `healthsSignal` on `Datum`. The stream getters are views of them.
-- `package:datum/signals.dart` exports all of `signals_core`; `datum.dart` leaves out the four functions `signals_flutter` replaces.
-- `DatumConfig.signalsDevTools` (default off): the engine removes the `signals_core` observer, which logs every write in debug builds.
-- Device-only fields: `DatumEntityInterface.deviceOnlyFields` (generator: `@DatumField(deviceOnly: true)`), kept locally, never uploaded or compared.
-- `GuardedWriteCapable`: the remote refuses a stale upload; the engine resolves it in the same sync.
-- `GuardedBatchWriteCapable.patchAllIfUnchanged`: guarded edits upload in batches instead of one request each; two edits of one row never share a batch.
-- `EventLoopBudget` is public; `mapAll` converts a big batch of rows without holding a frame.
-- `DatumWriteContext.idempotencyKey` / `operationIds` inside every remote write.
-- `DatumSyncOperation.baseVersion`.
-- Each `DatumSyncScope` keeps its own pull position.
-- `LiveChangesAppliedEvent` / `onLiveChangesApplied`; `autoSyncUserIds`.
-- `NetworkException.statusCode` and `retryAfter`; `ResyncRequiredException`.
-- `push(expectedVersion:)`; `DatumSyncOptions.reason` and `retype<E>()`.
-- `DatumConfig.syncAfterWriteDelay`: a debounced sync after local writes.
-- `watchPendingOperations`, `watchPendingCount`, `isPending`, `waitUntilSynced`, `cancelSync`, `restore`, `purgeTombstones`, `clearUserData`, `getMigrationHistory`.
-- `MigrationRecord` history; `Migration.name`.
-- The initialization log says per entity type what the remote does with overlapping uploads and how much a pull reads.
-- Local and remote maps may use different key names.
-- `PendingQueueMigrationCapable`: a migration rewrites the queued operations with the rows, so edits made before a schema upgrade upload in the new shape (`InMemoryLocalAdapter` has it).
-- `DeltaSyncCapable.remoteNow()`: when the remote reports its clock, the delta watermark no longer depends on the device clock.
-- `SyncStateInKeyValueStore`: a mixin that keeps a `LocalAdapter`'s pending queue, sync metadata, last sync result, schema version and migration history in a key-value store, from four members.
+- State as signals: `statusSignal`, `healthSignal`, `metadataSignal`, `nextSyncTimeSignal` on `DatumManager`, `statusesSignal`, `metricsSignal`, `healthsSignal` on `Datum`. `package:datum/signals.dart` exports `signals_core`.
+- Guarded uploads: with `GuardedWriteCapable` the remote refuses a stale edit and the engine resolves it in the same sync; `GuardedBatchWriteCapable` sends many edits per request.
+- `Datum.initialize(deviceId:)`: every manager stamps this install on the sync metadata (`deviceId`, `devices`) and on vector clocks.
+- Queue: `watchPendingOperations`, `watchPendingCount`, `isPending`, `waitUntilSynced`, `cancelSync`; `LocalAdapter.getPendingOperationCount`, `getPendingOperationsPage` and `removePendingOperations`, with default bodies.
+- Writes: `push(expectedVersion:)`, `DatumConfig.syncAfterWriteDelay`, `restore`, `purgeTombstones`, `clearUserData`, device-only fields (`deviceOnlyFields`), `DatumWriteContext.idempotencyKey`.
+- `PagedReadCapable`: a remote hands out a full read a page at a time. A first pull of a million rows holds 65 MB, not 550 MB; its longest freeze drops from 76 ms to 13 ms on a worker-isolate store.
+- Sync: a pull position per `DatumSyncScope`, `DeltaSyncCapable.remoteNow()`, `ResyncRequiredException`, `NetworkException.statusCode` and `retryAfter`, `LiveChangesAppliedEvent`.
+- Migrations: a `MigrationRecord` history; `PendingQueueMigrationCapable` rewrites queued edits with the rows.
+- For adapter authors: `SyncStateInKeyValueStore`, `EventLoopBudget`; local and remote maps may use different key names.
 
-## Fixed
+### Fixed
 
-- Rows a pull wrote locally came back through the store's change stream as outside edits and were screened again, one by one; the manager now knows them as its own writes.
-- Example Supabase adapter: a pull of more than 1,000 rows returned only 1,000 (PostgREST `max_rows`); reads now page by id. Edits upload through one `datum_patch_if_unchanged` call per batch (new migration): 1,500 edits take 0.4 s, were 8.9 s.
-- An expired session (401) inside a batched upload was swallowed by the per-operation fallback; it now pauses sync like a single upload.
-- A failed operation is parked, never dropped; a retried parked operation sends the full entity.
-- Live changes: an older state arriving with a newer one rolled the row back; a repeat in one batch was counted twice; a late copy of a resolved row queued a stale upload.
-- A debounced after-write sync ran a second, empty cycle when the first sync outlasted the delay.
-- Timestamps compared as text or in microseconds: echoes saved twice, a conflict on every pull, echoes counted as downloaded bytes.
-- A lost acknowledgement no longer makes the device's own upload look like another device's change.
-- A held-back entity's later operation could overtake it inside a batch.
-- An edit queued as a delta could be uploaded as a full row inside a bulk update.
-- A cascade delete that failed, timed out or was cancelled still announced the entity as deleted.
-- `backoffStrategy`, `includeDeletes`, `resolveConflicts` and `overrideBatchSize` were ignored.
-- Soft deletes and tombstone filtering assumed camelCase keys.
-- The default `diff` sent local-format values to the remote.
-- `stopAutoSync()` during a sync, `dispose()` during a sync, and the echo cache growing without bound.
-- `Datum.instance.pushAndSync` and friends with `T` inferred as the base interface.
-- Initialization log: the initial user printed as a closure, totals of the first entity type only, wrong tree marks.
-- A resolver's local winner was uploaded at the version of the remote row it replaced, so another device's queued edit went up over it with no conflict; it is now saved and uploaded one version above that row.
+- A failed operation is parked, never dropped. A 401 inside a batched upload pauses sync (it was swallowed).
+- A resolver's local winner uploads one version above the remote row it replaced: another device's queued edit used to go over it with no conflict.
+- Live changes: an older state arriving with a newer one rolled the row back. A lost acknowledgement, or timestamps compared as text, made the device's own write look like another device's.
+- Batched uploads: a held-back entity's later operation could overtake it; an edit queued as a delta could go up as a full row.
+- `DatumSyncMetadata.devices` lists every device of the account: each sync replaced the list with its own device.
+- `backoffStrategy`, `includeDeletes`, `resolveConflicts` and `overrideBatchSize` were ignored. Soft deletes assumed camelCase keys; the default `diff` sent local-format values.
+- A failed or cancelled cascade delete still announced the entity as deleted. `stopAutoSync()` and `dispose()` during a sync.
+- Cascade delete: two relations of one entity to the same child type (notes by author, notes by reviewer) got each other's rows.
+- A live row the feed cannot place always leads to a pull: the sync it started was skipped when the remote's sync metadata had not changed.
 
-## Performance
+### Performance
 
-- A million rows: every sync scenario completes (32–82 s on SQLite, AOT; the full sync timed out before), see `benchmark/README.md`. The engine walks a store by `PaginatedResult.nextCursor` when the store hands one out, reads the upload queue 5,000 operations at a time (a million queued rows: 870 MB, now 20 MB) and removes an uploaded batch in one write (40,000 queued rows: 23.6 s, now 2.8 s).
-- Against 1.1.0 (AOT medians): `push` ×500 86% faster, `watchAll` under a write burst 99%, a sync after one write ~100%, a 2,000-row pull 48%; see `benchmark/README.md`.
-- A pull reads the pending queue once, not once per batch of rows; the in-memory store queues and dequeues in constant time.
-- Watch streams coalesce bursts; no isolate per write; one pending-queue load per sync; bulk writes for pulled batches; one cycle per manager in `Datum.synchronize`.
-- The content hash is kept up to date by each write instead of re-read and rehashed on every sync: a sync after one write to a 5,000-row store takes 0.04 ms, was 36 ms (AOT).
-- A full rehash reads paged stores a page at a time and yields between slices: the first sync of a 20,000-row store holds the event loop under 16 ms on every store, was 79–117 ms. Debug apps skip the hash re-check; only tests run it.
-- `InMemoryLocalAdapter.readAllPaginated` copies only its page.
-- A 10,000-op upload or 10,000-row pull holds the UI isolate for 22–38 ms on an iOS simulator and Android emulator (debug), was 1.0–1.3 s: queue grouping yields, and the full rehash reads 200-row pages.
-- The pull, upload and live-change loops let the event loop run after 4 ms of work; a burst of single change events no longer sweeps the echo cache once per event (a 2,000-row pull takes 35 ms, was 45).
-- Numbers: `benchmark/README.md`.
+- Against 1.1.0 (AOT medians): `push` x500 86% faster, `watchAll` under a write burst 99%, a sync after one write ~100%, a 2,000-row pull 48%.
+- The content hash is kept up to date by each write, and pulls, uploads and live changes yield after 4 ms of work: the first sync of a 20,000-row store holds the event loop under 16 ms on every store (was 79 to 117 ms).
+- The cache of the manager's recent writes forgets oldest-first, a step per write: sweeping it during a bulk write held the isolate for 12 to 21 ms and 50 MB.
+- A million rows: every sync scenario completes (32 to 82 s on SQLite, AOT). The upload queue is read a page at a time (870 MB, now 20 MB) and an uploaded batch is removed in one write.
 
 # 1.1.0
 
@@ -490,10 +450,6 @@ All changes below are additive and backward compatible unless noted.
 - **manager**: `trySwitchUser` / `tryCascadeDelete` result-returning variants.
 - **exports**: `CascadeDeleteResult` / `CascadeResult` / `CascadeDeleteBuilder`
   are now exported (public return types were previously unnameable).
-- **docs**: new `doc/API_GUIDE.md` covering querying, relations, results/errors,
-  and configuration.
-
-See `doc/ADAPTERS_AND_MIGRATIONS_GUIDE.md` (Drift/Isar/migrations) for details.
 
 
 # 1.0.4

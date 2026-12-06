@@ -91,8 +91,6 @@ void main() {
 
   group('query cache key', () {
     final coordinator = ManagerCacheCoordinator<TestDatumEntity>(
-      maxRelationshipQueryCacheSize: 10,
-      maxEntityExistenceCacheSize: 10,
       maxQueryCacheSize: 10,
       logger: DatumLogger(enabled: false),
     );

@@ -42,6 +42,11 @@ void main() {
     tearDownAll(() => server.stop());
 
     runRemoteAdapterConformanceTests(
+      name: 'PagedInMemoryRemoteAdapter',
+      create: () async => PagedInMemoryRemoteAdapter<ConformanceEntity>(backend: InMemoryRemoteBackend(), fromMap: ConformanceEntity.fromMap, pageSize: 7),
+    );
+
+    runRemoteAdapterConformanceTests(
       name: 'HttpRemoteAdapter',
       create: () async {
         server.storage.clear();

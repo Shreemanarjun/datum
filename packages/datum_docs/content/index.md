@@ -139,7 +139,7 @@ cache is nearly zero-setup if you're all-in on that backend. Datum's bet is
 <div class="home-stats">
 <div class="home-stat">
 <span class="home-stat-value">100%</span>
-<span class="home-stat-label">test line coverage — 1,900+ tests, including wire-level suites against a real HTTP server and a real SQLite database</span>
+<span class="home-stat-label">of the engine's lines run by its own tests and the conformance kit — 2,100+ tests, including wire-level suites against a real HTTP server and a real SQLite database</span>
 </div>
 <div class="home-stat">
 <span class="home-stat-value">Fuzz-verified</span>

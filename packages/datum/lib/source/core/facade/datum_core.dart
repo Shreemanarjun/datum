@@ -294,6 +294,10 @@ class Datum {
   final Map<Type, AdapterPair> _adapterPairs = {};
   final DatumConnectivityChecker connectivityChecker;
   final DatumPersistence? persistence;
+
+  /// This install's id. Every manager stamps it on the sync metadata
+  /// (`deviceId`, `devices`) and on vector clocks.
+  final String? deviceId;
   final List<GlobalDatumObserver> globalObservers = [];
   final DatumLogger logger;
   final List<StreamSubscription<DatumSyncEvent<DatumEntityInterface>>> _managerSubscriptions = [];
@@ -339,6 +343,7 @@ class Datum {
     required this.config,
     required this.connectivityChecker,
     this.persistence,
+    this.deviceId,
     DatumLogger? logger,
   }) : logger = logger ?? DatumLogger(enabled: config.enableLogging) {
     // Lets layers below the facade reach sibling managers without importing it.
@@ -359,6 +364,7 @@ class Datum {
     required DatumConnectivityChecker connectivityChecker,
     DatumPersistence? persistence,
     DatumLogger? logger,
+    String? deviceId,
     List<DatumRegistration> registrations = const [],
     List<GlobalDatumObserver> observers = const [],
   }) async {
@@ -375,7 +381,7 @@ class Datum {
       await effectivePersistence.initialize();
 
       if (!config.enableLogging) {
-        final datum = await _initializeSilently(config, connectivityChecker, effectivePersistence, logger, registrations, observers);
+        final datum = await _initializeSilently(config, connectivityChecker, effectivePersistence, logger, deviceId, registrations, observers);
         return Success(datum);
       }
 
@@ -386,6 +392,7 @@ class Datum {
         config: config,
         connectivityChecker: connectivityChecker,
         persistence: effectivePersistence,
+        deviceId: deviceId,
         logger: logger,
       );
       datum.globalObservers.addAll(observers);
@@ -420,6 +427,7 @@ class Datum {
     DatumConnectivityChecker connectivityChecker,
     DatumPersistence effectivePersistence,
     DatumLogger? logger,
+    String? deviceId,
     List<DatumRegistration> registrations,
     List<GlobalDatumObserver> observers,
   ) async {
@@ -430,6 +438,7 @@ class Datum {
       config: config,
       connectivityChecker: connectivityChecker,
       persistence: effectivePersistence,
+      deviceId: deviceId,
       logger: logger,
     );
     datum.globalObservers.addAll(observers);
@@ -681,12 +690,15 @@ class Datum {
       : 'the last one stays unless rows carry a vector clock (the remote adapter is not GuardedWriteCapable)';
 
   /// How much a pull reads, which the remote adapter's capabilities decide.
-  static String _pulls(Object remoteAdapter, DatumConfig config) => switch (remoteAdapter) {
-        _ when !config.enableDeltaSync => 'the whole table whenever something changed (enableDeltaSync is off)',
-        CursorSyncCapable() => 'changes since the last sync (cursor feed)',
-        DeltaSyncCapable() => 'changes since the last sync (by timestamp)',
-        _ => 'the whole table whenever something changed (the remote adapter is neither CursorSyncCapable nor DeltaSyncCapable)',
-      };
+  static String _pulls(Object remoteAdapter, DatumConfig config) {
+    final reads = switch (remoteAdapter) {
+      _ when !config.enableDeltaSync => 'the whole table whenever something changed (enableDeltaSync is off)',
+      CursorSyncCapable() => 'changes since the last sync (cursor feed)',
+      DeltaSyncCapable() => 'changes since the last sync (by timestamp)',
+      _ => 'the whole table whenever something changed (the remote adapter is neither CursorSyncCapable nor DeltaSyncCapable)',
+    };
+    return remoteAdapter is PagedReadCapable ? '$reads; a full read comes a page at a time' : reads;
+  }
 
   /// The mark of an item in a printed tree: the last one closes the branch.
   static String _branch(bool isLast) => isLast ? '└' : '├';

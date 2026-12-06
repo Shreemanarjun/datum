@@ -31,7 +31,6 @@ const _expectedExports = <String>{
   'source/core/facade/datum_core.dart',
   'source/core/engine/datum_observer.dart',
   'source/core/engine/datum_sync_engine.dart',
-  'source/core/engine/isolate_helper.dart',
   'source/core/engine/queue_manager.dart',
   'source/core/errors/datum_error.dart',
   'source/core/events/conflict_detected_event.dart',

@@ -450,27 +450,6 @@ void main() {
       expect(await bands.read('b1', userId: 'u1'), isNotNull);
     });
 
-    test('clearRelationshipCacheForType removes cached relationship queries for that type', () async {
-      final bands = Datum.manager<Band>();
-
-      await bands.getDeletePlan('b1', userId: 'u1');
-      expect(bands.getCacheStats()['relationship_queries'], greaterThan(0));
-
-      bands.clearRelationshipCacheForType(Band);
-      expect(bands.getCacheStats()['relationship_queries'], 0);
-    });
-
-    test('updating an entity invalidates its cached relationship queries', () async {
-      final bands = Datum.manager<Band>();
-
-      await bands.getDeletePlan('b1', userId: 'u1');
-      expect(bands.getCacheStats()['relationship_queries'], greaterThan(0));
-
-      // The update path invalidates caches keyed by this entity.
-      await bands.push(item: Band(id: 'b1', name: 'renamed'), userId: 'u1');
-      expect(bands.getCacheStats()['relationship_queries'], 0);
-    });
-
     test('switchUser succeeds and triggers a global stream refresh when Datum is initialized', () async {
       final bands = Datum.manager<Band>();
 

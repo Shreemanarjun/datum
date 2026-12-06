@@ -17,6 +17,7 @@ import 'package:platform_info/platform_info.dart';
 import 'package:example/bootstrap.dart';
 import 'package:example/init.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:uuid/uuid.dart';
 import 'package:example/features/settings/user_settings.dart';
 import 'package:example/core/theme/theme_controller.dart';
 import 'package:example/shared/translations.dart';
@@ -51,6 +52,21 @@ Future<Uint8List> _boxEncryptionKey() async {
     await storage.write(key: storageKey, value: key);
   }
   return base64Url.decode(key);
+}
+
+/// This install's Datum device id: system, version and an id kept across
+/// launches.
+Future<String> _deviceLabel() async {
+  const storage = FlutterSecureStorage(
+    iOptions: IOSOptions(accessibility: KeychainAccessibility.first_unlock),
+  );
+  const storageKey = 'DatumDeviceId';
+  var id = await storage.read(key: storageKey);
+  if (id == null) {
+    id = const Uuid().v4().substring(0, 8);
+    await storage.write(key: storageKey, value: id);
+  }
+  return '${Platform.I.operatingSystem.name} ${Platform.I.version} $id';
 }
 
 Future<void> initializeApp() async {
@@ -106,6 +122,7 @@ Future<void> initializeApp() async {
   );
   final datum = await Datum.initialize(
     config: config,
+    deviceId: await _deviceLabel(),
     persistence: HiveDatumPersistence(),
     connectivityChecker: CustomConnectivityChecker(),
     logger: bootstrap.datumLogger,

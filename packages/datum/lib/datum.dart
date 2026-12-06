@@ -13,7 +13,6 @@ export 'source/core/query/datum_query_matcher.dart';
 export 'source/core/query/datum_raw_query.dart';
 export 'source/config/config_presets.dart';
 export 'source/config/datum_config.dart';
-export 'source/core/engine/isolate_helper.dart';
 export 'source/core/cascade_delete.dart';
 export 'source/core/engine/conflict_detector.dart';
 export 'source/core/facade/datum_core.dart';

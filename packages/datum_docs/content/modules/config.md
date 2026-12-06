@@ -451,7 +451,6 @@ Control how long recent changes are cached to prevent duplicates:
 final config = DatumConfig(
   changeCacheDuration: Duration(minutes: 1),        // Cache changes for 1 minute
   maxChangeCacheSize: 1000,                         // Bound the cache size
-  changeCacheCleanupInterval: Duration(seconds: 30), // Periodic cleanup
 );
 ```
 
@@ -732,7 +731,6 @@ final productionConfig = DatumConfig(
   syncTimeout: Duration(minutes: 5),
   changeCacheDuration: Duration(minutes: 2),
   maxChangeCacheSize: 2000,
-  changeCacheCleanupInterval: Duration(minutes: 5),
   remoteSyncBatchSize: 200,
   remoteStreamBatchSize: 100,
   progressEventFrequency: 100,
@@ -750,7 +748,6 @@ final lowMemoryConfig = DatumConfig(
   syncTimeout: Duration(minutes: 2),
   changeCacheDuration: Duration(seconds: 30),
   maxChangeCacheSize: 200,
-  changeCacheCleanupInterval: Duration(seconds: 30),
   remoteSyncBatchSize: 25,
   remoteStreamBatchSize: 10,
   progressEventFrequency: 10,

@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:collection' show ListQueue;
+import 'dart:convert';
 import 'dart:math' show max;
 
 import 'package:collection/collection.dart';
@@ -10,7 +12,6 @@ import 'package:datum/source/core/cascade_delete.dart';
 import 'package:datum/source/core/engine/conflict_detector.dart';
 import 'package:datum/source/core/engine/datum_observer.dart';
 import 'package:datum/source/core/engine/datum_sync_engine.dart';
-import 'package:datum/source/core/engine/isolate_helper.dart';
 import 'package:datum/source/core/engine/queue_manager.dart';
 import 'package:datum/source/core/errors/datum_error.dart';
 import 'package:datum/source/core/errors/datum_exception.dart';
@@ -155,13 +156,12 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
   final Map<String, ({int token, Duration interval})> _autoSyncRuns = {};
   int _autoSyncTokens = 0;
 
-  /// A cache to track recently processed external change IDs to prevent echoes
-  /// and de-duplicate events. The key is the entity ID.
+  /// The manager's own recent writes and the changes it has just seen, by
+  /// content fingerprint: an echo of one is dropped.
   final Map<String, DateTime> _recentChangeCache = {};
-  DateTime _lastExpirySweep = DateTime.now();
 
-  /// Last cache cleanup time
-  DateTime _lastCacheCleanup = DateTime.now();
+  /// The same fingerprints, oldest first: forgetting is a step, not a scan.
+  final _recentChangeOrder = ListQueue<(String, DateTime)>();
 
   /// Owns the query, relationship-query, entity-existence and metadata-hash
   /// caches. All cache state lives in this collaborator.
@@ -174,7 +174,6 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
   late final RelationLoader<T> _relationLoader;
 
   late final QueueManager<T> _queueManager;
-  late final IsolateHelper _isolateHelper;
   late final DatumConflictDetector<T> _conflictDetector;
   late final ColdStartManager _coldStartManager;
   DatumSyncEngine<T>? _syncEngine;
@@ -355,7 +354,6 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     manageSignal(_nextSyncTime);
 
     _conflictDetector = DatumConflictDetector<T>();
-    _isolateHelper = const IsolateHelper();
     _coldStartManager = ColdStartManager(config.coldStartConfig);
     _queueManager = QueueManager<T>(
       localAdapter: localAdapter,
@@ -363,8 +361,6 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     );
 
     _cacheCoordinator = ManagerCacheCoordinator<T>(
-      maxRelationshipQueryCacheSize: config.maxRelationshipQueryCacheSize,
-      maxEntityExistenceCacheSize: config.maxEntityExistenceCacheSize,
       maxQueryCacheSize: config.maxQueryCacheSize,
       logger: _logger,
     );
@@ -389,7 +385,6 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
 
     await localAdapter.initialize();
     await _runSchemaMigrations();
-    await _isolateHelper.initialize();
     await remoteAdapter.initialize();
 
     _initialized = true;
@@ -591,10 +586,9 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     List<DatumChangeDetail<T>> changes,
     DataSource source,
   ) async {
-    // 1. Sweep the cache of old entries, at most once per window: a sweep
-    // per batch made a burst of single changes quadratic.
+    // 1. Forget what is too old to be an echo.
     final expiry = DateTime.now().subtract(config.changeCacheDuration);
-    if (_lastExpirySweep.isBefore(expiry)) _cleanupChangeCache();
+    _forgetOldChanges(expiry);
 
     // 2. Drop recently seen changes and the echo of this manager's own writes, keyed
     // by content fingerprint: keying by id dropped real remote updates.
@@ -714,7 +708,7 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     if (data == null) return null;
     // From remote: saved locally. From the local store: queued for remote.
     await push(item: data, userId: change.userId, source: source);
-    final size = (await _isolateHelper.computeJsonEncode(data.toDatumMap(target: MapTarget.local))).length;
+    final size = jsonEncode(data.toDatumMap(target: MapTarget.local)).length;
     if (!_eventController.isClosed) {
       _eventController.add(DatumSyncProgressEvent<T>(userId: change.userId, bytesPulled: size, completed: 1, total: 1));
     }
@@ -749,12 +743,24 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
   /// Records this manager's own write so the adapter echo is not re-pushed
   /// (which re-ran middleware and enqueued duplicate operations).
   void _recordLocalEcho(String entityId, T? data, {bool deleted = false}) {
-    _recentChangeCache[_changeFingerprint(entityId, data, deleted: deleted)] = DateTime.now();
+    final now = DateTime.now();
+    final fingerprint = _changeFingerprint(entityId, data, deleted: deleted);
+    _recentChangeCache[fingerprint] = now;
+    _recentChangeOrder.addLast((fingerprint, now));
     // The row exists (again): a later delete of it is news, not a repeat.
     if (!deleted) _recentChangeCache.remove(_changeFingerprint(entityId, null, deleted: true));
-    // Adapters without a change stream never reach _handleExternalChange, so
-    // expire here too — at most once per window, keeping writes O(1).
-    if (DateTime.now().difference(_lastExpirySweep) > config.changeCacheDuration) _cleanupChangeCache();
+    _forgetOldChanges(now.subtract(config.changeCacheDuration));
+  }
+
+  /// Drops the changes recorded before [expiry], and the oldest beyond
+  /// [DatumConfig.maxChangeCacheSize]: a step per write, never a scan (a
+  /// sweep of a bulk write's entries held a frame).
+  void _forgetOldChanges(DateTime expiry) {
+    while (_recentChangeOrder.isNotEmpty && (_recentChangeOrder.length > config.maxChangeCacheSize || _recentChangeOrder.first.$2.isBefore(expiry))) {
+      final (fingerprint, at) = _recentChangeOrder.removeFirst();
+      // Recorded again since: the later entry keeps it.
+      if (_recentChangeCache[fingerprint] == at) _recentChangeCache.remove(fingerprint);
+    }
   }
 
   void _processSyncEvents(List<DatumSyncEvent<T>> events) {
@@ -766,32 +772,6 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
         return;
       }
       _eventController.add(event);
-    }
-  }
-
-  void _cleanupChangeCache() {
-    final now = DateTime.now();
-
-    // Always check for expired entries based on config duration
-    final cacheExpiry = now.subtract(config.changeCacheDuration);
-    _recentChangeCache.removeWhere((key, timestamp) {
-      return timestamp.isBefore(cacheExpiry);
-    });
-    _lastExpirySweep = now;
-
-    // Periodic full cleanup and size management
-    if (now.difference(_lastCacheCleanup) > config.changeCacheCleanupInterval) {
-      // Size-based cleanup to prevent unbounded growth
-      if (_recentChangeCache.length > config.maxChangeCacheSize) {
-        // Remove oldest entries (keep only the most recent half)
-        final entries = _recentChangeCache.entries.toList()..sort((a, b) => b.value.compareTo(a.value)); // Sort by timestamp descending
-
-        final keepCount = config.maxChangeCacheSize ~/ 2;
-        final entriesToKeep = entries.take(keepCount);
-        _recentChangeCache.clear();
-        _recentChangeCache.addEntries(entriesToKeep);
-      }
-      _lastCacheCleanup = now;
     }
   }
 
@@ -1022,21 +1002,8 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
   Future<T?> read(String id, {String? userId, List<String> withRelated = const [], bool includeDeleted = false}) async {
     _ensureInitialized();
 
-    // Create cache key for entity existence
-    final cacheKey = '${T.toString()}:$id:${userId ?? ''}';
-
-    // The existence cache holds only positive entries (see below), and a
-    // positive hit still requires the fetch — so no read shortcut exists here.
     var entity = await localAdapter.read(id, userId: userId);
     if (!includeDeleted && (entity?.isDeleted ?? false)) entity = null;
-
-    // Cache only positive existence: a cached absence hid rows that later arrived
-    // by sync or realtime push.
-    if (entity != null) {
-      _cacheCoordinator.entityExistenceCache[cacheKey] = true;
-      _logger.debug('Cached entity existence for key: $cacheKey (exists: true)');
-    }
-
     if (entity == null) return null;
 
     if (withRelated.isNotEmpty) {
@@ -1552,7 +1519,7 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
   /// Computes the operation's payload size and enqueues it.
   Future<void> _enqueueSized(DatumSyncOperation<T> operation) async {
     final payload = operation.delta ?? operation.data?.toDatumMap(target: MapTarget.remote);
-    final encoded = payload != null ? await _isolateHelper.computeJsonEncode(payload) : '';
+    final encoded = payload != null ? jsonEncode(payload) : '';
     await _queueManager.enqueue(operation.copyWith(sizeInBytes: encoded.length));
     _scheduleSyncAfterWrite(operation.userId);
   }
@@ -1833,7 +1800,7 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
       );
       // Calculate size for delete operation (it's small, just the ID)
       final payload = {'id': id};
-      final size = (await _isolateHelper.computeJsonEncode(payload)).length;
+      final size = jsonEncode(payload).length;
 
       await _queueManager.enqueue(operation.copyWith(sizeInBytes: size));
       _scheduleSyncAfterWrite(existing.userId);
@@ -2279,9 +2246,6 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
   /// Clears all caches. Useful for testing or when data consistency is critical.
   void clearCaches() => _cacheCoordinator.clearCaches();
 
-  /// Clears relationship caches for a specific entity type.
-  void clearRelationshipCacheForType(Type entityType) => _cacheCoordinator.clearRelationshipCacheForType(entityType);
-
   /// Gets cache statistics for monitoring and debugging.
   Map<String, int> getCacheStats() => _cacheCoordinator.getCacheStats();
 
@@ -2322,7 +2286,6 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     clearCaches();
     await _queueManager.dispose();
     _syncRequestStrategy.dispose();
-    _isolateHelper.dispose();
     await localAdapter.dispose();
     await remoteAdapter.dispose();
   }

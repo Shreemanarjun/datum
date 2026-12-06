@@ -159,29 +159,3 @@ print(rolling.value); // 64-character hex digest, comparable to a remote's value
 
 `datumEntityDigest(map)` computes the canonical 32-byte digest of a single serialized entity, with map keys sorted recursively so the digest is independent of key insertion order.
 
-### IsolateHelper
-
-Utility for offloading work to a background isolate on native platforms (no-op fallbacks exist for web).
-
-**Key Members:**
-- `IsolateHelper()`: `const` constructor
-- `computeJsonEncode(Object? object)`: Encodes JSON on the calling isolate (an isolate per call would cost more than encoding one entity)
-- `run(computation)`: Runs `computation` on a short-lived background isolate (inline on web)
-- `spawn(entryPoint, message)`: Spawns a long-lived isolate for two-way communication
-- `initialize()` / `dispose()`: Set up and clean up platform-specific resources
-
-**Usage:**
-```dart
-const isolateHelper = IsolateHelper();
-await isolateHelper.initialize();
-
-// Encoded on the calling isolate
-final encoded = await isolateHelper.computeJsonEncode(task.toDatumMap());
-print('Encoded ${encoded.length} characters');
-
-isolateHelper.dispose();
-```
-
-<Info>
-The engine already hashes large stores on a background isolate, and network calls are asynchronous.
-</Info>

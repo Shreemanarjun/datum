@@ -1,5 +1,6 @@
 ## 2.0.0
 
+- `PagedInMemoryRemoteAdapter`, and `runRemoteAdapterConformanceTests` checks that a `PagedReadCapable` adapter's pages add up to `readAll`.
 - `runSyncConformanceMatrix`: the sync-stack suite for one local adapter against four remotes (in-memory, in-memory that guards writes, HTTP by timestamp, HTTP by cursor).
 - Sync-stack suite additions: the conflict matrix (16 situations x 4 resolver policies x both directions, three devices), overlapping uploads, scoped syncs, lost acknowledgements, expired sessions (401), rejected writes (403), `Retry-After`, `push(expectedVersion:)`, clock skew, backoff, `includeDeletes`.
 - `runLargeQueueConformanceTests`: 20,000 operations queued offline upload in one sync.

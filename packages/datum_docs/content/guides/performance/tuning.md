@@ -66,9 +66,9 @@ apps — tune only after measuring.
 
 ## Isolate offload
 
-The engine already hashes large stores on a background isolate, and network calls are asynchronous.
+The engine works on the calling isolate in slices of a few milliseconds and yields between them: a large store is hashed a page at a time. Network calls are asynchronous. To keep storage off that isolate too, use `IsolatedSqliteLocalAdapter` or `IsolatedHiveLocalAdapter`.
 
-## Query & existence caches (off by default)
+## Query cache (off by default)
 
 ```dart
 final cached = DatumConfig<Task>(
@@ -77,8 +77,6 @@ final cached = DatumConfig<Task>(
   // sync/realtime writes. Enable only after measuring a need.
   enableQueryCache: true,
   maxQueryCacheSize: 100,
-  maxRelationshipQueryCacheSize: 200,
-  maxEntityExistenceCacheSize: 500,
 );
 ```
 

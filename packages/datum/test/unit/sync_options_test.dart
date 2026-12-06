@@ -23,7 +23,7 @@ void main() {
     final online = MockConnectivityChecker();
     when(() => online.isConnected).thenAnswer((_) async => true);
     when(() => online.onStatusChange).thenAnswer((_) => const Stream.empty());
-    final remote = MockRemoteAdapter<TestEntity>(fromJson: TestEntity.fromJson)..setProcessingDelay(const Duration(milliseconds: 40));
+    final remote = MockRemoteAdapter<TestEntity>(fromJson: TestEntity.fromJson);
     final manager = DatumManager<TestEntity>(
       localAdapter: InMemoryLocalAdapter<TestEntity>(fromMap: TestEntity.fromJson),
       remoteAdapter: remote,
@@ -33,6 +33,12 @@ void main() {
     );
     await manager.initialize();
     addTearDown(manager.dispose);
+    // A sync that ran to its end, before the one that gets cancelled.
+    await manager.push(item: TestEntity.create('first', 'u1', 'n'), userId: 'u1');
+    await manager.synchronize('u1', options: const DatumSyncOptions(direction: SyncDirection.pushOnly));
+    final sentBefore = (await manager.getLastSyncResult('u1'))!.totalBytesPushed;
+    expect(sentBefore, greaterThan(0));
+    remote.setProcessingDelay(const Duration(milliseconds: 40));
     for (var i = 0; i < 8; i++) {
       await manager.push(item: TestEntity.create('c$i', 'u1', 'n'), userId: 'u1');
     }
@@ -47,11 +53,13 @@ void main() {
     expect(cancelled.wasCancelled, isTrue);
     final left = await manager.getPendingCount('u1');
     expect(left, inExclusiveRange(0, 8), reason: 'some were sent, the rest stay queued');
+    expect((await manager.getLastSyncResult('u1'))!.totalBytesPushed, greaterThanOrEqualTo(sentBefore), reason: 'a cancelled cycle does not reset the running totals');
 
     remote.setProcessingDelay(Duration.zero);
     final next = await manager.synchronize('u1', options: const DatumSyncOptions(direction: SyncDirection.pushOnly));
     expect(next.wasCancelled, isFalse);
     expect(await manager.getPendingCount('u1'), 0);
+    expect((await manager.getLastSyncResult('u1'))!.totalBytesPushed, greaterThan(sentBefore));
   });
 
   test('overrideBatchSize replaces remoteSyncBatchSize for one cycle only', () async {

@@ -71,7 +71,7 @@ class CascadeDeleteCoordinator<T extends DatumEntityInterface> {
   ///
   /// Provided by [DatumManager] as a callback: the implementation enqueues
   /// sync operations on *other* managers via library-private members
-  /// (`_createOperation`, `_queueManager`, `_isolateHelper`), so it must live
+  /// (`_createOperation`, `_queueManager`), so it must live
   /// in the manager's library.
   final Future<void> Function(
     T entity,
@@ -87,12 +87,6 @@ class CascadeDeleteCoordinator<T extends DatumEntityInterface> {
     String userId,
     CascadeAnalyticsBuilder analyticsBuilder,
   ) async {
-    // The relationship cache cannot observe writes made through *other*
-    // managers (its keys don't reference child ids), so a plan must start
-    // from a fresh view. Entries added below still dedupe lookups within
-    // this single plan build.
-    cacheCoordinator.relationshipQueryCache.clear();
-
     final restrictedRelations = <String, List<DatumEntityInterface>>{};
     final deleteOrder = <CascadeDeleteStep>[];
     final visitedEntities = <String>{};
@@ -205,15 +199,6 @@ class CascadeDeleteCoordinator<T extends DatumEntityInterface> {
     Relation relation,
     String userId,
   ) async {
-    // Create a cache key for this relationship query
-    final cacheKey = '${parent.runtimeType}:${parent.id}:${relation.runtimeType}:$userId';
-
-    // Check cache first
-    final cached = cacheCoordinator.getCachedRelationshipQuery(cacheKey);
-    if (cached != null) {
-      return cached;
-    }
-
     final List<DatumEntityInterface> results;
 
     // Relation is sealed; the switch is exhaustive by construction.
@@ -269,9 +254,6 @@ class CascadeDeleteCoordinator<T extends DatumEntityInterface> {
         final entity = await manager.read(foreignKeyValue, userId: userId);
         results = entity != null ? [entity] : [];
     }
-
-    // Cache the results
-    cacheCoordinator.cacheRelationshipQuery(cacheKey, results);
     return results;
   }
 

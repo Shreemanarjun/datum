@@ -261,6 +261,7 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
     // An incremental pull asks the server what changed. The metadata beacon
     // below is written only by Datum clients, so other writers leave it stale.
     if (_pullsIncrementally(options, scope)) return null;
+    if (_directionOf(options) != SyncDirection.pushOnly && _owedPull.remove(userId)) return null;
 
     // This pre-check is only an optimization: if the metadata fetch fails,
     // run the sync instead of failing the cycle.
@@ -964,40 +965,55 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
   // Stream remote items instead of loading all at once
   Stream<T> _streamRemoteItems(String userId, DatumSyncScope? scope, {bool allowDelta = false}) async* {
     final pullStartedAt = await _remoteNow() ?? DateTime.now();
-    final allItems = await _fetchRemoteItems(userId, scope, allowDelta: allowDelta);
-    // Max across multiple pulls in one cycle.
-    _pendingServerWatermarks[userId] = _later(_pendingServerWatermarks[userId], pullStartedAt)!;
+    await for (final items in _remotePages(userId, scope, allowDelta: allowDelta)) {
+      // Max across multiple pulls in one cycle.
+      _pendingServerWatermarks[userId] = _later(_pendingServerWatermarks[userId], pullStartedAt)!;
 
-    for (var i = 0; i < allItems.length; i += config.remoteStreamBatchSize) {
-      final end = (i + config.remoteStreamBatchSize < allItems.length) ? i + config.remoteStreamBatchSize : allItems.length;
-      final batch = allItems.sublist(i, end);
+      for (var i = 0; i < items.length; i += config.remoteStreamBatchSize) {
+        final end = (i + config.remoteStreamBatchSize < items.length) ? i + config.remoteStreamBatchSize : items.length;
+        for (final item in items.sublist(i, end)) {
+          yield item;
+        }
 
-      for (final item in batch) {
-        yield item;
+        // Allow other async operations to proceed
+        await Future.delayed(Duration.zero);
       }
-
-      // Allow other async operations to proceed
-      await Future.delayed(Duration.zero);
     }
   }
 
-  /// Reads this cycle's remote items: a cursor feed or delta read when the
-  /// adapter supports it and [allowDelta] holds, otherwise a full read.
-  Future<List<T>> _fetchRemoteItems(String userId, DatumSyncScope? scope, {required bool allowDelta}) async {
+  /// This cycle's remote items: a cursor feed or delta read when the adapter
+  /// supports it and [allowDelta] holds, otherwise a full read, in pages
+  /// when the adapter hands them out.
+  Stream<List<T>> _remotePages(String userId, DatumSyncScope? scope, {required bool allowDelta}) async* {
+    final remote = remoteAdapter;
     if (allowDelta && config.enableDeltaSync) {
       try {
         final incremental = await _fetchIncremental(userId, scope);
-        if (incremental != null) return incremental;
+        if (incremental != null) {
+          yield incremental;
+          return;
+        }
       } on ResyncRequiredException catch (e) {
         // The server cannot serve changes from our position any more (a
         // compacted log, an expired cursor): read everything again.
         logger.warn('Remote requires a full resync for user $userId: ${e.message}');
-        final remote = remoteAdapter;
         // No promotion: CursorSyncCapable is not a RemoteAdapter subtype.
-        if (remote is CursorSyncCapable<T>) return _readFeed(remote as CursorSyncCapable<T>, null, userId, scope);
+        if (remote is CursorSyncCapable<T>) {
+          yield await _readFeed(remote as CursorSyncCapable<T>, null, userId, scope);
+          return;
+        }
       }
     }
-    return await remoteAdapter.readAll(userId: userId, scope: scope);
+    if (remote is! PagedReadCapable<T>) {
+      yield await remote.readAll(userId: userId, scope: scope);
+      return;
+    }
+    String? cursor;
+    do {
+      final page = await (remote as PagedReadCapable<T>).readPage(cursor, userId: userId, scope: scope);
+      yield page.items;
+      cursor = page.nextCursor;
+    } while (cursor != null);
   }
 
   /// A cursor or delta read, when the adapter supports one and this device
@@ -1110,6 +1126,7 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
     final events = <DatumSyncEvent<T>>[];
     final undecided = <String>{};
     final sorted = await _sortRemoteBatch(items, userId, null, events, 0, 0, undecided: undecided);
+    if (undecided.isNotEmpty) _owedPull.add(userId);
     return (toSave: [...sorted.toCreate, ...sorted.toUpdate], events: events..removeWhere((e) => e is DatumSyncProgressEvent<T>), needsPull: undecided.isNotEmpty);
   }
 
@@ -1125,6 +1142,10 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
   }
 
   ({String userId, int revision, Map<String, List<DatumSyncOperation<T>>> byEntity})? _queuedView;
+
+  /// Users with a feed row left for a pull to decide: their next sync pulls,
+  /// whatever the metadata says (the writer may not keep it up to date).
+  final _owedPull = <String>{};
 
   /// Whether a row from a feed has to wait for a pull: it has the local
   /// row's version but other content, and nothing is queued here. The event
@@ -1378,10 +1399,6 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
   /// [baseVersion] is the remote version the resolver saw: while the remote
   /// stays there, the queued winner is not in conflict with it again.
   Future<void> _enqueueResolutionPush(String userId, T item, {int? baseVersion}) async {
-    // One queued winner per row: a repeat resolution replaces the last.
-    for (final op in [...?(await _queuedByEntity(userId))[item.id]]) {
-      if (op.id.startsWith('conflict-')) await queueManager.dequeue(op.id);
-    }
     final payload = item.toDatumMap(target: MapTarget.remote);
     await queueManager.enqueue(DatumSyncOperation<T>(
       // A new id each time: its idempotency key must not match an earlier
@@ -1459,8 +1476,20 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
     }
   }
 
+  /// The devices the remote metadata lists; none when it cannot be read.
+  Future<Map<String, DateTime>> _remoteDevices(String userId) async {
+    try {
+      return (await remoteAdapter.getSyncMetadata(userId))?.devices ?? const {};
+    } on Object {
+      return const {};
+    }
+  }
+
   Future<void> _updateMetadata(String userId, {bool pulledRemote = true, String scopeKey = ''}) async {
     try {
+      // Read while the content is hashed: the other devices of this account
+      // are listed only in the remote copy.
+      final remoteDevices = deviceId == null ? null : _remoteDevices(userId);
       final (hash: contentHash, count: itemCount) = await _contentHash(userId);
       final existingMetadata = await localAdapter.getSyncMetadata(userId);
 
@@ -1482,8 +1511,10 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
       final remoteCustomMetadata = _withoutCursor(localCustomMetadata);
 
       final updatedDevices = <String, DateTime>{...?existingMetadata?.devices};
-      if (deviceId != null) {
-        updatedDevices[deviceId!] = DateTime.now();
+      if (remoteDevices != null) {
+        updatedDevices
+          ..addAll(await remoteDevices)
+          ..[deviceId!] = DateTime.now();
       }
       final devices = updatedDevices.isEmpty ? null : updatedDevices;
 

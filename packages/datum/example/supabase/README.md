@@ -1,7 +1,9 @@
 # Local Supabase for the example app
 
 The schema lives in [`migrations/`](migrations/). Paste it into the SQL editor
-for a hosted project; a local stack applies it automatically.
+for a hosted project; a local stack applies it automatically. The app passes
+`Datum.initialize(deviceId:)`: `sync_metadata.device_id` is the device that
+synced last, `devices` each device's last sync.
 
 ## Run locally without Docker
 

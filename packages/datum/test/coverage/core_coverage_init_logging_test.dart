@@ -212,6 +212,39 @@ void main() {
       expect(logOutput, contains('Last Sync: ↑0.50 KB / ↓0.25 KB'));
     });
 
+    test('logs pushThenPull, an initial user that cannot be resolved, and the latest sync among the stores', () async {
+      final sink = CollectingLogSink();
+      final local = InMemoryLocalAdapter<TestEntity>(fromMap: TestEntity.fromJson);
+      await local.initialize();
+      await local.create(TestEntity.create('e1', 'u1', 'One'));
+      await local.updateSyncMetadata(DatumSyncMetadata(userId: 'u1', lastSyncTime: DateTime.now().subtract(const Duration(minutes: 5))), 'u1');
+      // Another entity type of the same user synced more recently.
+      final other = MockLocalAdapter<NonRelationalTestEntity>();
+      await other.updateSyncMetadata(DatumSyncMetadata(userId: 'u1', lastSyncTime: DateTime.now().subtract(const Duration(minutes: 1))), 'u1');
+
+      final result = await Datum.initialize(
+        config: DatumConfig(
+          autoStartSync: true,
+          coldStartConfig: const ColdStartConfig(strategy: ColdStartStrategy.disabled),
+          defaultSyncDirection: SyncDirection.pushThenPull,
+          initialUserId: () async => throw StateError('session store is locked'),
+        ),
+        connectivityChecker: _connectivity(),
+        logger: DatumLogger(colors: false, sink: sink),
+        registrations: [
+          DatumRegistration<TestEntity>(localAdapter: local, remoteAdapter: MockRemoteAdapter<TestEntity>(fromJson: TestEntity.fromJson)),
+          DatumRegistration<NonRelationalTestEntity>(localAdapter: other, remoteAdapter: MockRemoteAdapter<NonRelationalTestEntity>()),
+        ],
+      );
+
+      expect(result.isSuccess(), isTrue, reason: '${result.errorOrNull}');
+      final logOutput = sink.messages.join('\n');
+      expect(logOutput, contains('Local changes will be pushed before pulling remote changes'));
+      expect(logOutput, contains('unknown (Bad state: session store is locked)'));
+      expect(logOutput, contains('Last Sync: 1m ago'));
+      expect(logOutput, isNot(contains('Never synced')));
+    });
+
     test('the summary adds up every entity type and closes each branch once', () async {
       final sink = CollectingLogSink();
       final logger = DatumLogger(colors: false, sink: sink);
@@ -250,7 +283,7 @@ void main() {
       // And so does how much a pull has to read.
       expect('📥 Pulls:'.allMatches(log), hasLength(2), reason: 'one per entity type');
       expect(log, contains('Pulls: the whole table whenever something changed (the remote adapter is neither CursorSyncCapable nor DeltaSyncCapable)'));
-      expect(log, contains('Pulls: changes since the last sync (by timestamp)'));
+      expect(log, contains('Pulls: changes since the last sync (by timestamp); a full read comes a page at a time'));
 
       // The first entity type alone pulled nothing; the user pulled 4 KB.
       expect(log, contains('Total Data: ↑3.00 KB / ↓4.00 KB'));
@@ -306,9 +339,14 @@ void main() {
   });
 }
 
-class _GuardedRemote extends MockRemoteAdapter<NonRelationalTestEntity> with GuardedWriteCapable<NonRelationalTestEntity>, DeltaSyncCapable<NonRelationalTestEntity> {
+class _GuardedRemote extends MockRemoteAdapter<NonRelationalTestEntity>
+    with GuardedWriteCapable<NonRelationalTestEntity>, DeltaSyncCapable<NonRelationalTestEntity>, PagedReadCapable<NonRelationalTestEntity> {
   @override
   Future<List<NonRelationalTestEntity>> readSince(DateTime since, {String? userId, DatumSyncScope? scope}) => readAll(userId: userId, scope: scope);
+
+  @override
+  Future<({List<NonRelationalTestEntity> items, String? nextCursor})> readPage(String? cursor, {String? userId, DatumSyncScope? scope}) async =>
+      (items: await readAll(userId: userId, scope: scope), nextCursor: null);
 
   @override
   Future<Set<String>> createAllIfAbsent(List<NonRelationalTestEntity> entities) async => const {};

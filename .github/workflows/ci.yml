@@ -36,7 +36,12 @@ jobs:
           $(find lib test benchmark -name '*.dart' ! -name '*.g.dart')
 
       - name: Test
-        run: dart test
+        run: dart test --coverage-path=coverage/lcov.info --coverage-package='^datum$'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-datum
+          path: packages/datum/coverage/lcov.info
 
       - name: Benchmark smoke run
         run: dart run benchmark/sync_benchmark.dart --runs 1
@@ -61,7 +66,25 @@ jobs:
         working-directory: .
         run: dart pub get
       - run: dart analyze --fatal-infos --fatal-warnings
-      - run: dart test
+      # The kit's own tests count toward the engine's coverage.
+      - run: dart test ${{ matrix.package == 'datum_test' && '--coverage-path=coverage/lcov.info --coverage-package=^datum$' || '' }}
+      - if: matrix.package == 'datum_test'
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-datum_test
+          path: packages/datum_test/coverage/lcov.info
+
+  coverage:
+    name: coverage (every line of datum/lib is run)
+    needs: [datum, workspace]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: coverage-*
+          path: coverage
+      - run: tool/coverage_gate.sh coverage/coverage-datum/lcov.info coverage/coverage-datum_test/lcov.info
 
   datum_hive:
     name: datum_hive (analyze · test)

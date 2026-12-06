@@ -131,13 +131,9 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
   /// These options will be merged with any options passed to individual sync calls.
   final DatumSyncOptions<T>? defaultSyncOptions;
 
-  /// The maximum number of entries to keep in the change cache.
-  /// When exceeded, older entries are removed to prevent unbounded memory growth.
+  /// The most changes the change cache remembers at once: beyond it the
+  /// oldest are forgotten first.
   final int maxChangeCacheSize;
-
-  /// The interval for periodic cleanup of the change cache.
-  /// This is in addition to the immediate cleanup based on changeCacheDuration.
-  final Duration changeCacheCleanupInterval;
 
   /// The batch size for processing remote changes during sync operations.
   /// Larger batches reduce memory overhead but may increase latency.
@@ -238,12 +234,6 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
   /// The maximum size of the query cache.
   final int maxQueryCacheSize;
 
-  /// The maximum size of the relationship query cache.
-  final int maxRelationshipQueryCacheSize;
-
-  /// The maximum size of the entity existence cache.
-  final int maxEntityExistenceCacheSize;
-
   /// The declared runtime schema for this entity — powers typed reads and,
   /// with [autoMigrate], schema reconciliation at initialize.
   final DatumSchema<T>? schema;
@@ -295,7 +285,6 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
     this.changeCacheDuration = const Duration(seconds: 5),
     this.defaultSyncOptions,
     this.maxChangeCacheSize = 1000,
-    this.changeCacheCleanupInterval = const Duration(seconds: 30),
     this.remoteSyncBatchSize = 100,
     this.remoteStreamBatchSize = 50,
     this.progressEventFrequency = 50,
@@ -313,8 +302,6 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
     this.enableDeltaSync = true,
     this.deltaSyncOverlap = const Duration(minutes: 5),
     this.maxQueryCacheSize = 100,
-    this.maxRelationshipQueryCacheSize = 200,
-    this.maxEntityExistenceCacheSize = 500,
     this.schema,
     this.autoMigrate = false,
     this.autoMigrateDropColumns = false,
@@ -349,7 +336,6 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
     Duration? changeCacheDuration,
     DatumSyncOptions<E>? defaultSyncOptions,
     int? maxChangeCacheSize,
-    Duration? changeCacheCleanupInterval,
     int? remoteSyncBatchSize,
     int? remoteStreamBatchSize,
     int? progressEventFrequency,
@@ -367,8 +353,6 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
     bool? enableDeltaSync,
     Duration? deltaSyncOverlap,
     int? maxQueryCacheSize,
-    int? maxRelationshipQueryCacheSize,
-    int? maxEntityExistenceCacheSize,
     DatumSchema<E>? schema,
     bool? autoMigrate,
     bool? autoMigrateDropColumns,
@@ -401,7 +385,6 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
       changeCacheDuration: changeCacheDuration ?? this.changeCacheDuration,
       defaultSyncOptions: defaultSyncOptions ?? (this.defaultSyncOptions is DatumSyncOptions<E> ? this.defaultSyncOptions as DatumSyncOptions<E> : null),
       maxChangeCacheSize: maxChangeCacheSize ?? this.maxChangeCacheSize,
-      changeCacheCleanupInterval: changeCacheCleanupInterval ?? this.changeCacheCleanupInterval,
       remoteSyncBatchSize: remoteSyncBatchSize ?? this.remoteSyncBatchSize,
       remoteStreamBatchSize: remoteStreamBatchSize ?? this.remoteStreamBatchSize,
       progressEventFrequency: progressEventFrequency ?? this.progressEventFrequency,
@@ -419,8 +402,6 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
       enableDeltaSync: enableDeltaSync ?? this.enableDeltaSync,
       deltaSyncOverlap: deltaSyncOverlap ?? this.deltaSyncOverlap,
       maxQueryCacheSize: maxQueryCacheSize ?? this.maxQueryCacheSize,
-      maxRelationshipQueryCacheSize: maxRelationshipQueryCacheSize ?? this.maxRelationshipQueryCacheSize,
-      maxEntityExistenceCacheSize: maxEntityExistenceCacheSize ?? this.maxEntityExistenceCacheSize,
       schema: schema ?? (this.schema is DatumSchema<E> ? this.schema as DatumSchema<E> : null),
       autoMigrate: autoMigrate ?? this.autoMigrate,
       autoMigrateDropColumns: autoMigrateDropColumns ?? this.autoMigrateDropColumns,
@@ -473,7 +454,6 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
       changeCacheDuration,
       defaultSyncOptions,
       maxChangeCacheSize,
-      changeCacheCleanupInterval,
       remoteSyncBatchSize,
       remoteStreamBatchSize,
       progressEventFrequency,
@@ -491,8 +471,6 @@ class DatumConfig<T extends DatumEntityInterface> extends Equatable {
       enableDeltaSync,
       deltaSyncOverlap,
       maxQueryCacheSize,
-      maxRelationshipQueryCacheSize,
-      maxEntityExistenceCacheSize,
       schema,
       autoMigrate,
       autoMigrateDropColumns,

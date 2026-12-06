@@ -30,6 +30,13 @@ class _CountingRemote extends SupabaseRemoteAdapter<Task> {
     return super.readAll(userId: userId, scope: scope);
   }
 
+  // The engine's full read: its first page starts one.
+  @override
+  Future<({List<Task> items, String? nextCursor})> readPage(String? cursor, {String? userId, DatumSyncScope? scope}) {
+    if (cursor == null) fullPulls++;
+    return super.readPage(cursor, userId: userId, scope: scope);
+  }
+
   @override
   Future<List<Task>> readSince(DateTime since, {String? userId, DatumSyncScope? scope}) async {
     final rows = await super.readSince(since, userId: userId, scope: scope);

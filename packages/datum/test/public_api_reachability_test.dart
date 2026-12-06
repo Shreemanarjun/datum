@@ -51,6 +51,7 @@ void main() {
     // Sync capabilities and metadata.
     expect(DeltaSyncCapable, isNotNull);
     expect(CursorSyncCapable, isNotNull);
+    expect(PagedReadCapable, isNotNull);
     expect(SchemaFingerprintCapable, isNotNull);
     expect(SqlSchemaCapable, isNotNull);
     expect(DatumSyncEngine.syncCursorKey, '__sync_cursor__');

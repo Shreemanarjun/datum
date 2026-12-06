@@ -157,6 +157,9 @@ class _SimpleDatumPageState extends State<SimpleDatumPage> with GlobalHelper {
     }
   }
 
+  void _syncFailed(String operation, Object e) => showErrorSnack(
+      child: Text('$operation failed: ${e is DatumException ? e.message : e}'));
+
   @override
   Widget build(BuildContext context) {
     final userId = _userId.value;
@@ -209,8 +212,7 @@ class _SimpleDatumPageState extends State<SimpleDatumPage> with GlobalHelper {
                     showInfoSnack(child: const Text('Refreshing...')),
                 onPullComplete: (result) =>
                     _handleSyncResult(result, operation: 'Refresh'),
-                onPullError: (e) =>
-                    showErrorSnack(child: Text('Refresh failed: $e')),
+                onPullError: (e) => _syncFailed('Refresh', e),
               ),
               SyncButton(
                 key: ValueKey(userId),
@@ -219,8 +221,7 @@ class _SimpleDatumPageState extends State<SimpleDatumPage> with GlobalHelper {
                     showInfoSnack(child: const Text('Syncing...')),
                 onSyncComplete: (result) =>
                     _handleSyncResult(result, operation: 'Sync'),
-                onSyncError: (e) =>
-                    showErrorSnack(child: Text('Sync failed: $e')),
+                onSyncError: (e) => _syncFailed('Sync', e),
               ),
             ],
           ),

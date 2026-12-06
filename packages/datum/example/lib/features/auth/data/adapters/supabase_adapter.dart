@@ -13,6 +13,7 @@ import 'package:recase/recase.dart';
 /// (1, 2, 4, 8, 16, then every 30 seconds). It never gives up.
 class _SubscriptionRetryManager {
   Timer? _retryTimer;
+  Timer? _settled;
   int _attempts = 0;
 
   bool get hasFailures => _attempts > 0;
@@ -20,6 +21,7 @@ class _SubscriptionRetryManager {
   void scheduleRetry(
       String tableName, bool isAuthenticated, VoidCallback retry) {
     if (_retryTimer != null || !isAuthenticated) return;
+    _settled?.cancel();
     final delay = Duration(seconds: _attempts < 5 ? 1 << _attempts : 30);
     _attempts++;
     talker.warning(
@@ -30,13 +32,23 @@ class _SubscriptionRetryManager {
     });
   }
 
-  void reset() {
+  /// The feed reports it is subscribed. A server that drops it again at once
+  /// (the table is gone) must not restart the backoff: the failures are
+  /// forgotten only once the feed has stayed up for half a minute.
+  void subscribed() {
     _retryTimer?.cancel();
     _retryTimer = null;
+    _settled?.cancel();
+    _settled = Timer(const Duration(seconds: 30), () => _attempts = 0);
+  }
+
+  void reset() {
+    subscribed();
+    _settled?.cancel();
     _attempts = 0;
   }
 
-  void dispose() => _retryTimer?.cancel();
+  void dispose() => reset();
 }
 
 class _SupabaseAdapterState<T extends DatumEntityInterface> {
@@ -54,7 +66,7 @@ class _SupabaseAdapterState<T extends DatumEntityInterface> {
 
 class SupabaseRemoteAdapter<T extends DatumEntityInterface>
     extends RemoteAdapter<T>
-    with DeltaSyncCapable<T>, GuardedWriteCapable<T>, GuardedBatchWriteCapable<T> {
+    with DeltaSyncCapable<T>, GuardedWriteCapable<T>, GuardedBatchWriteCapable<T>, PagedReadCapable<T> {
   final String tableName;
   final T Function(Map<String, dynamic>) fromMap;
   final SupabaseClient? _clientOverride;
@@ -147,7 +159,29 @@ class SupabaseRemoteAdapter<T extends DatumEntityInterface>
       if (code.startsWith('22') || code.startsWith('23')) {
         throw ValidationException(message: message, details: details);
       }
+      // A table or column this app version uses is not there (any more).
+      if (const {'PGRST204', 'PGRST205', '42703', '42P01', '42804'}
+          .contains(code)) {
+        throw BadRequestException(
+            message: "The server's '$tableName' table does not match this "
+                'app version: $message',
+            details: details);
+      }
       rethrow;
+    }
+  }
+
+  /// A server row as an entity. A row this app version cannot read (the
+  /// server's columns changed) fails with the table, the row and the cause.
+  T _entity(Map<String, dynamic> row) {
+    try {
+      return fromMap(_toCamelCase(row));
+    } on DatumException {
+      rethrow;
+    } on Object catch (e) {
+      throw SerializationException(
+          message: "This app version cannot read row ${row['id']} of "
+              "'$tableName': $e");
     }
   }
 
@@ -224,32 +258,51 @@ class SupabaseRemoteAdapter<T extends DatumEntityInterface>
       _guarded(() => _readAll(userId, scope));
 
   Future<List<T>> _readAll(String? userId, DatumSyncScope? scope) =>
-      _pagedRows(() {
-        PostgrestFilterBuilder query = _client.from(tableName).select();
-        // Row-level security may let a session see more than its own rows
-        // (shared data, a stale session): a sync for one user pulls only theirs.
-        if (userId != null) query = query.eq('user_id', userId);
-        for (final condition in scope?.query.filters ?? const []) {
-          query = _applyFilter(query, condition);
-        }
-        return query;
-      });
+      _pagedRows(() => _rowsOf(userId, scope));
 
-  /// Every matching row, a page at a time: PostgREST returns at most
-  /// `max_rows` (1,000) per request. Keyed by id, so a delete cannot shift a page.
-  Future<List<T>> _pagedRows(PostgrestFilterBuilder Function() select) async {
-    const page = 1000;
-    final budget = EventLoopBudget();
-    final rows = <T>[];
-    String? last;
-    while (true) {
-      var query = select();
-      if (last != null) query = query.gt('id', last);
-      final List batch = await query.order('id', ascending: true).limit(page);
-      rows.addAll(await budget.mapAll(batch, (row) => fromMap(_toCamelCase(row as Map<String, dynamic>))));
-      if (batch.length < page) return rows;
-      last = (batch.last as Map)['id'] as String;
+  /// The engine's full read, a page at a time: a first pull of a large
+  /// table is never held as one list.
+  @override
+  Future<({List<T> items, String? nextCursor})> readPage(String? cursor,
+          {String? userId, DatumSyncScope? scope}) =>
+      _guarded(() => _page(() => _rowsOf(userId, scope), cursor));
+
+  PostgrestFilterBuilder _rowsOf(String? userId, DatumSyncScope? scope) {
+    PostgrestFilterBuilder query = _client.from(tableName).select();
+    // Row-level security may let a session see more than its own rows
+    // (shared data, a stale session): a sync for one user pulls only theirs.
+    if (userId != null) query = query.eq('user_id', userId);
+    for (final condition in scope?.query.filters ?? const []) {
+      query = _applyFilter(query, condition);
     }
+    return query;
+  }
+
+  /// The rows of [select] after id [after], and the id to go on from:
+  /// PostgREST returns at most `max_rows` (1,000) per request. Keyed by id,
+  /// so a delete cannot shift a page.
+  Future<({List<T> items, String? nextCursor})> _page(
+      PostgrestFilterBuilder Function() select, String? after) async {
+    const size = 1000;
+    var query = select();
+    if (after != null) query = query.gt('id', after);
+    final List batch = await query.order('id', ascending: true).limit(size);
+    final items = await EventLoopBudget()
+        .mapAll(batch, (row) => _entity(row as Map<String, dynamic>));
+    final next = batch.length < size ? null : (batch.last as Map)['id'];
+    return (items: items, nextCursor: next as String?);
+  }
+
+  /// Every row of [select], read page by page.
+  Future<List<T>> _pagedRows(PostgrestFilterBuilder Function() select) async {
+    final rows = <T>[];
+    String? after;
+    do {
+      final page = await _page(select, after);
+      rows.addAll(page.items);
+      after = page.nextCursor;
+    } while (after != null);
+    return rows;
   }
 
   @override
@@ -259,7 +312,7 @@ class SupabaseRemoteAdapter<T extends DatumEntityInterface>
     if (response.length > 1) {
       return null;
     }
-    return fromMap(_toCamelCase(response.first));
+    return _entity(response.first);
   }
 
   @override
@@ -448,7 +501,7 @@ class SupabaseRemoteAdapter<T extends DatumEntityInterface>
                   'Failed to patch item: record not found or RLS policy prevented selection.',
             );
           }
-          return fromMap(_toCamelCase(response));
+          return _entity(response);
         } on PostgrestException catch (e) {
           // PGRST116: "Cannot coerce the result to a single JSON object" - means no rows were affected
           if (e.code == 'PGRST116') {
@@ -871,7 +924,14 @@ class SupabaseRemoteAdapter<T extends DatumEntityInterface>
               if (type != null && record != null) {
                 talker.debug(
                     'Processing change of type $type for record: $record in table: $tableName');
-                final item = fromMap(_toCamelCase(record));
+                final T item;
+                try {
+                  item = _entity(record);
+                } on DatumException catch (e) {
+                  // The next pull reports it; a live event has no caller to tell.
+                  talker.error('Live change dropped: ${e.message}');
+                  return;
+                }
                 // When a delete event comes from Supabase, the oldRecord might only
                 // contain the ID. If the userId is missing, we assume the change
                 // belongs to the currently authenticated user.
@@ -1056,7 +1116,7 @@ class SupabaseRemoteAdapter<T extends DatumEntityInterface>
 
   void _onSubscriptionRestored() {
     final hadFailures = _retryManager.hasFailures;
-    _retryManager.reset();
+    _retryManager.subscribed();
 
     if (hadFailures) {
       talker.info(
@@ -1151,7 +1211,7 @@ class SupabaseRemoteAdapter<T extends DatumEntityInterface>
 
     final response = await queryBuilder;
 
-    return response.map<T>((json) => fromMap(_toCamelCase(json))).toList();
+    return response.map<T>(_entity).toList();
   }
 
   @override

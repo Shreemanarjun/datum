@@ -70,8 +70,26 @@ checks its result (rows stored, rows uploaded, queue empty).
 - **Memory, Hive.** Boxes live in memory: 1.7 to 3.8 GB at a million rows,
   and the upload sorts the whole queue in one step (the 744 ms). Use SQLite
   for stores this large.
-- **The freezes that remain on SQLite** are `COUNT(*)` over a million rows
-  (30 to 40 ms, once per count) and one 200-row `saveMany` slice.
+- **The freezes that remain on SQLite are the disk.** Traced at 200,000
+  rows: every stall over 12 ms is one SQLite call waiting for it (a commit, a
+  write that spills the page cache, a queue delete), none is Dart code.
+  `PRAGMA journal_mode=WAL` with `synchronous=NORMAL` takes the wait out of
+  most commits; `IsolatedSqliteLocalAdapter` (`--isolated`) runs the database
+  on a worker isolate.
+
+  | Longest freeze, ms: first sync / `saveMany` / upload | default journal | WAL, `synchronous=NORMAL` | worker isolate |
+  |---|---:|---:|---:|
+  | 50,000 rows | 17 / 17 / 25 | | 8 / 11 / 9 |
+  | 200,000 rows | 51 / 93 / 53 | 8 / 46 / 67 | 10 / 20 / 29 |
+  | 1,000,000 rows, remote not held in memory (median of 3) | | 73 / 42 / 42 | 76 / 14 / 13 |
+  | the same, remote read in pages (`PagedReadCapable`) | | 28 / 42 / 42 | 13 / 14 / 13 |
+
+  The first two rows are from the suite above, whose in-memory remote keeps
+  every row on the heap; with that at a million rows the garbage collector,
+  which stops both isolates, dominates (104 to 229 ms on the worker). The last
+  two rows use a remote that generates its rows, as a server would. A first
+  pull from a remote that only has `readAll` keeps the pulled rows as one
+  list (550 MB at a million); read in pages it holds 65 MB.
 - **One transaction is one freeze.** The adapter's `createAll` with a million
   rows holds the isolate for its whole run; `saveMany` writes slices of 200.
 - **Sync timeout.** `DatumConfig.syncTimeout` defaults to 2 minutes. These

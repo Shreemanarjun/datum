@@ -433,7 +433,7 @@ class RgaList<T> extends Equatable implements CRDT<List<T>> {
   }
 
   /// Total order over colliding same-id nodes, identical on every replica.
-  static String _collisionRank(RgaNode node) => '${node.origin ?? ''} ${node.value}';
+  static String _collisionRank(RgaNode node) => '${node.origin ?? ''}\x00${node.value}';
 
   @override
   Map<String, dynamic> toMap() {

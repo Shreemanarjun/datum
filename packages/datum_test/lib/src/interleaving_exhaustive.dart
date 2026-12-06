@@ -253,7 +253,7 @@ class _Run {
     if (changed && unsynced) {
       meetings.add((device: d.name, mine: shownName(local), theirs: shownName(remote), conflictsBefore: conflicts));
     }
-    // The documented exception (SYNC_ENGINE_AUDIT.md, "What the remote has to provide", third row): the remote accepts every write, rows have no vector clock and devices upload before they look.
+    // The one exception: the remote accepts every write, rows have no vector clock and devices upload before they look.
     // A device with nothing unsynced that then finds a row with more edits than its own takes it as an update, so the uploads that crossed before are never noticed.
     final lastUploadWins = !config.guarded && config.direction == SyncDirection.pushThenPull;
     if (lastUploadWins && changed && !unsynced && (remote?.version ?? 0) > (local?.version ?? 0)) excused = meetings.length;

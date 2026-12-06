@@ -202,7 +202,6 @@ void main() {
           remoteEventDebounceTime: Duration.zero,
           // Entries never expire by age but the cache is aggressively size-capped.
           changeCacheDuration: Duration(minutes: 10),
-          changeCacheCleanupInterval: Duration.zero,
           maxChangeCacheSize: 2,
         ),
       );

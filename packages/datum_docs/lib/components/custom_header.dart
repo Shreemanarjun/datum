@@ -10,7 +10,7 @@ class CustomHeader extends StatelessComponent {
     required this.logo,
     required this.title,
     this.subtitle,
-    this.version = '2.0.0',
+    required this.version,
     this.leading = const [SidebarToggleButton()],
     this.items = const [],
     this.navigationItems = const [],

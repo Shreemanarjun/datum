@@ -154,6 +154,18 @@ mixin CursorSyncCapable<T extends DatumEntityInterface> {
   Future<CursorPage<T>> readChanges(String? cursor, {String? userId, DatumSyncScope? scope});
 }
 
+/// The remote adapter hands out a full read a page at a time: a first pull
+/// of a large data set is never held as one list.
+///
+/// The engine reads pages wherever it would call `readAll`. Page by a stable
+/// key (the id): a row written while the pages are read is seen as it is
+/// now, or picked up by the next sync.
+mixin PagedReadCapable<T extends DatumEntityInterface> {
+  /// The rows after [cursor] (`null`: from the start) and the cursor of the
+  /// next page, `null` after the last. [userId] and [scope] as in `readAll`.
+  Future<({List<T> items, String? nextCursor})> readPage(String? cursor, {String? userId, DatumSyncScope? scope});
+}
+
 /// The local adapter persists an opaque **schema fingerprint** — the
 /// auto-migration fast path.
 ///

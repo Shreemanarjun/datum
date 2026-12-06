@@ -14,7 +14,6 @@ void main() {
       expect(config.performanceLogThreshold, const Duration(milliseconds: 50));
       expect(config.changeCacheDuration, const Duration(seconds: 10));
       expect(config.maxChangeCacheSize, 500);
-      expect(config.changeCacheCleanupInterval, const Duration(seconds: 15));
       expect(config.remoteSyncBatchSize, 50);
       expect(config.remoteStreamBatchSize, 25);
       expect(config.progressEventFrequency, 25);
@@ -31,7 +30,6 @@ void main() {
       expect(config.enablePerformanceLogging, false);
       expect(config.changeCacheDuration, const Duration(minutes: 2));
       expect(config.maxChangeCacheSize, 2000);
-      expect(config.changeCacheCleanupInterval, const Duration(minutes: 5));
       expect(config.remoteSyncBatchSize, 200);
       expect(config.remoteStreamBatchSize, 100);
       expect(config.progressEventFrequency, 100);
@@ -48,7 +46,6 @@ void main() {
       expect(config.enablePerformanceLogging, false);
       expect(config.changeCacheDuration, const Duration(minutes: 5));
       expect(config.maxChangeCacheSize, 5000);
-      expect(config.changeCacheCleanupInterval, const Duration(minutes: 15));
       expect(config.remoteSyncBatchSize, 500);
       expect(config.remoteStreamBatchSize, 250);
       expect(config.progressEventFrequency, 250);
@@ -65,7 +62,6 @@ void main() {
       expect(config.enablePerformanceLogging, false);
       expect(config.changeCacheDuration, const Duration(seconds: 30));
       expect(config.maxChangeCacheSize, 200);
-      expect(config.changeCacheCleanupInterval, const Duration(seconds: 30));
       expect(config.remoteSyncBatchSize, 25);
       expect(config.remoteStreamBatchSize, 10);
       expect(config.progressEventFrequency, 10);
@@ -82,7 +78,6 @@ void main() {
       expect(config.enablePerformanceLogging, false);
       expect(config.changeCacheDuration, const Duration(seconds: 5));
       expect(config.maxChangeCacheSize, 50);
-      expect(config.changeCacheCleanupInterval, const Duration(seconds: 5));
       expect(config.remoteSyncBatchSize, 10);
       expect(config.remoteStreamBatchSize, 5);
       expect(config.progressEventFrequency, 5);
@@ -99,7 +94,6 @@ void main() {
       expect(config.enablePerformanceLogging, false);
       expect(config.changeCacheDuration, const Duration(minutes: 10));
       expect(config.maxChangeCacheSize, 1000);
-      expect(config.changeCacheCleanupInterval, const Duration(minutes: 10));
       expect(config.remoteSyncBatchSize, 100);
       expect(config.remoteStreamBatchSize, 50);
       expect(config.progressEventFrequency, 50);
@@ -116,7 +110,6 @@ void main() {
       expect(config.enablePerformanceLogging, false);
       expect(config.changeCacheDuration, const Duration(seconds: 10));
       expect(config.maxChangeCacheSize, 100);
-      expect(config.changeCacheCleanupInterval, const Duration(seconds: 10));
       expect(config.remoteSyncBatchSize, 20);
       expect(config.remoteStreamBatchSize, 10);
       expect(config.progressEventFrequency, 10);

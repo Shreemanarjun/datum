@@ -167,6 +167,24 @@ class InMemoryRemoteAdapter<T extends DatumEntityInterface>
   Future<bool> isConnected() async => true;
 }
 
+/// [InMemoryRemoteAdapter] that hands a full read out [pageSize] rows at a
+/// time, by id: a reference [PagedReadCapable].
+class PagedInMemoryRemoteAdapter<T extends DatumEntityInterface> extends InMemoryRemoteAdapter<T> with PagedReadCapable<T> {
+  PagedInMemoryRemoteAdapter({required super.backend, required super.fromMap, this.pageSize = 100});
+
+  final int pageSize;
+
+  @override
+  Future<({List<T> items, String? nextCursor})> readPage(String? cursor, {String? userId, DatumSyncScope? scope}) async {
+    final after = [
+      for (final row in await readAll(userId: userId, scope: scope))
+        if (cursor == null || row.id.compareTo(cursor) > 0) row
+    ]..sort((a, b) => a.id.compareTo(b.id));
+    final page = after.take(pageSize).toList();
+    return (items: page, nextCursor: after.length > pageSize ? page.last.id : null);
+  }
+}
+
 /// An [InMemoryRemoteAdapter] that is [GuardedWriteCapable]: it refuses an
 /// edit of a row that has moved past the version the edit started from.
 class GuardedInMemoryRemoteAdapter<T extends DatumEntityInterface>

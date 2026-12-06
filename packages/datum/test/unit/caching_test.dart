@@ -539,23 +539,7 @@ void main() {
       });
     });
 
-    group('Entity Existence Caching', () {
-      test('caches entity existence checks', () async {
-        final user = TestUser(id: 'user-1', name: 'John', email: 'john@example.com', modifiedAt: DateTime.now(), createdAt: DateTime.now());
-        await userManager.push(item: user, userId: 'user-1');
-
-        // First existence check
-        final exists1 = await userManager.read('user-1', userId: 'user-1');
-        expect(exists1, isNotNull);
-
-        // Second existence check should use cache
-        final exists2 = await userManager.read('user-1', userId: 'user-1');
-        expect(exists2, isNotNull);
-
-        final stats = userManager.getCacheStats();
-        expect(stats['entity_existence'], greaterThan(0));
-      });
-
+    group('Repeated reads', () {
       test('handles non-existent entities correctly', () async {
         // Check non-existent entity
         final exists = await userManager.read('non-existent', userId: 'user-1');
@@ -599,7 +583,6 @@ void main() {
         // Verify caches are populated
         var stats = userManager.getCacheStats();
         expect(stats['queries'], greaterThan(0));
-        expect(stats['entity_existence'], greaterThan(0));
 
         // Clear caches
         userManager.clearCaches();
@@ -607,7 +590,6 @@ void main() {
         // Verify caches are cleared
         stats = userManager.getCacheStats();
         expect(stats['queries'], equals(0));
-        expect(stats['entity_existence'], equals(0));
       });
 
       test('dispose clears all caches', () async {
@@ -655,9 +637,6 @@ void main() {
           final user = await userManager.read('user-1', userId: 'user-1');
           expect(user, isNotNull);
         }
-
-        final stats = userManager.getCacheStats();
-        expect(stats['entity_existence'], greaterThan(0));
       });
     });
 
@@ -722,7 +701,7 @@ void main() {
 
         final stats = userManager.getCacheStats();
         // Cache should have reasonable size (not all 50 entries)
-        expect(stats['relationship_queries'], lessThan(50));
+        expect(stats['queries'], lessThan(50));
       });
     });
   });
