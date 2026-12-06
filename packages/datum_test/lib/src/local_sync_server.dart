@@ -469,7 +469,11 @@ class LocalSyncServer {
 
   Future<void> _respond(HttpRequest req, int status, Object body) async {
     final key = _keyOf(req);
-    if (key != null && status < 400) _answers[key] = (status, body);
+    if (key != null && status < 400) {
+      _answers[key] = (status, body);
+      // Keys expire, as on a real server: a retry follows its write closely.
+      if (_answers.length > 256) _answers.remove(_answers.keys.first);
+    }
     if (req.method != 'GET' && status < 400 && loseNextWriteAnswers > 0) {
       // Applied, but the client never hears of it.
       loseNextWriteAnswers--;

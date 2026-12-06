@@ -1,5 +1,6 @@
 ## 2.0.0
 
+- The heap check measures the engine only: `LocalSyncServer` kept the answer to every keyed write, and now keeps the last 256. The check has two minutes on a slow disk.
 - Migration conformance queues a hard delete by name: the engine's default delete is now a tombstone.
 - The event-loop budgets of the resource suite scale with how fast the machine decodes a 2,000-operation queue: a slower CI runner no longer fails them by its own slowness.
 - `PagedInMemoryRemoteAdapter`, and `runRemoteAdapterConformanceTests` checks that a `PagedReadCapable` adapter's pages add up to `readAll`.
