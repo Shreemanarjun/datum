@@ -24,11 +24,7 @@ class Item extends DatumEntity {
   Item(this.id, this.name, {this.userId = 'u1', DateTime? at, this.version = 1, this.isDeleted = false})
       : modifiedAt = at ?? DateTime.utc(2026),
         createdAt = at ?? DateTime.utc(2026);
-  static Item fromMap(Map<String, dynamic> m) => Item(m['id'] as String, m['name'] as String,
-      userId: m['userId'] as String,
-      at: DateTime.parse(m['modifiedAt'] as String),
-      version: m['version'] as int? ?? 1,
-      isDeleted: m['isDeleted'] as bool? ?? false);
+  static Item fromMap(Map<String, dynamic> m) => Item(m['id'] as String, m['name'] as String, userId: m['userId'] as String, at: DateTime.parse(m['modifiedAt'] as String), version: m['version'] as int? ?? 1, isDeleted: m['isDeleted'] as bool? ?? false);
   @override
   Map<String, dynamic> toDatumMap({MapTarget target = MapTarget.local}) => {
         'id': id,
@@ -39,8 +35,7 @@ class Item extends DatumEntity {
         'version': version,
         'isDeleted': isDeleted,
       };
-  Item copyWith({DateTime? modifiedAt, int? version, bool? isDeleted}) =>
-      Item(id, name, userId: userId, at: modifiedAt ?? this.modifiedAt, version: version ?? this.version, isDeleted: isDeleted ?? this.isDeleted);
+  Item copyWith({DateTime? modifiedAt, int? version, bool? isDeleted}) => Item(id, name, userId: userId, at: modifiedAt ?? this.modifiedAt, version: version ?? this.version, isDeleted: isDeleted ?? this.isDeleted);
   @override
   Map<String, dynamic>? diff(DatumEntityInterface old) => old is Item && old.name == name ? null : {'name': name};
 }

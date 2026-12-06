@@ -140,8 +140,7 @@ abstract class LocalAdapter<T extends DatumEntityInterface> {
   /// The queued operations of [userId] after the first [offset], in queue
   /// order. [limit] is a hint: a store that can page returns at most that
   /// many, so a long queue is never all in memory; the default returns the rest.
-  Future<List<DatumSyncOperation<T>>> getPendingOperationsPage(String userId, {required int limit, int offset = 0}) async =>
-      (await getPendingOperations(userId)).skip(offset).toList();
+  Future<List<DatumSyncOperation<T>>> getPendingOperationsPage(String userId, {required int limit, int offset = 0}) async => (await getPendingOperations(userId)).skip(offset).toList();
 
   /// How many operations are queued for [userId]. A store overrides it to
   /// count without decoding the queue.

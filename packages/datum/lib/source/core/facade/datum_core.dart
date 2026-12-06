@@ -685,9 +685,7 @@ class Datum {
 
   /// What happens when two devices upload edits of one row at the same
   /// moment: a property of the remote adapter.
-  static String _overlappingUploads(Object remoteAdapter) => remoteAdapter is GuardedWriteCapable
-      ? 'refused by the remote, then resolved'
-      : 'the last one stays unless rows carry a vector clock (the remote adapter is not GuardedWriteCapable)';
+  static String _overlappingUploads(Object remoteAdapter) => remoteAdapter is GuardedWriteCapable ? 'refused by the remote, then resolved' : 'the last one stays unless rows carry a vector clock (the remote adapter is not GuardedWriteCapable)';
 
   /// How much a pull reads, which the remote adapter's capabilities decide.
   static String _pulls(Object remoteAdapter, DatumConfig config) {
@@ -982,8 +980,7 @@ class Datum {
 
   /// The manager for [item]. When `T` was inferred as the base interface,
   /// it is resolved by the item's runtime type.
-  DatumManager<T> _managerFor<T extends DatumEntityInterface>(T item) =>
-      T == DatumEntityInterface ? managerByType(item.runtimeType) as DatumManager<T> : Datum.manager<T>();
+  DatumManager<T> _managerFor<T extends DatumEntityInterface>(T item) => T == DatumEntityInterface ? managerByType(item.runtimeType) as DatumManager<T> : Datum.manager<T>();
 
   /// Creates a new entity and pushes it to the appropriate manager.
   ///

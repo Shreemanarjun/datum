@@ -260,8 +260,7 @@ void main() {
           );
       final first = MockLocalAdapter<TestEntity>(fromJson: TestEntity.fromJson)..addLocalItem('u1', TestEntity.create('e1', 'u1', 'One'));
       await first.saveLastSyncResult('u1', moved<TestEntity>(2048, 0));
-      final second = MockLocalAdapter<NonRelationalTestEntity>(fromJson: (map) => NonRelationalTestEntity.create(map['id'] as String, 'u1', map['name'] as String))
-        ..addLocalItem('u1', NonRelationalTestEntity.create('n1', 'u1', 'Two'));
+      final second = MockLocalAdapter<NonRelationalTestEntity>(fromJson: (map) => NonRelationalTestEntity.create(map['id'] as String, 'u1', map['name'] as String))..addLocalItem('u1', NonRelationalTestEntity.create('n1', 'u1', 'Two'));
       await second.saveLastSyncResult('u1', moved<NonRelationalTestEntity>(1024, 4096));
 
       final result = await Datum.initialize(
@@ -339,14 +338,12 @@ void main() {
   });
 }
 
-class _GuardedRemote extends MockRemoteAdapter<NonRelationalTestEntity>
-    with GuardedWriteCapable<NonRelationalTestEntity>, DeltaSyncCapable<NonRelationalTestEntity>, PagedReadCapable<NonRelationalTestEntity> {
+class _GuardedRemote extends MockRemoteAdapter<NonRelationalTestEntity> with GuardedWriteCapable<NonRelationalTestEntity>, DeltaSyncCapable<NonRelationalTestEntity>, PagedReadCapable<NonRelationalTestEntity> {
   @override
   Future<List<NonRelationalTestEntity>> readSince(DateTime since, {String? userId, DatumSyncScope? scope}) => readAll(userId: userId, scope: scope);
 
   @override
-  Future<({List<NonRelationalTestEntity> items, String? nextCursor})> readPage(String? cursor, {String? userId, DatumSyncScope? scope}) async =>
-      (items: await readAll(userId: userId, scope: scope), nextCursor: null);
+  Future<({List<NonRelationalTestEntity> items, String? nextCursor})> readPage(String? cursor, {String? userId, DatumSyncScope? scope}) async => (items: await readAll(userId: userId, scope: scope), nextCursor: null);
 
   @override
   Future<Set<String>> createAllIfAbsent(List<NonRelationalTestEntity> entities) async => const {};

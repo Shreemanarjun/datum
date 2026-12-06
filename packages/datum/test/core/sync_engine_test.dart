@@ -12,7 +12,6 @@ import 'auto_start_sync_test.dart';
 import 'datum_config_test.dart';
 import '../mocks/forward_bulk_writes.dart';
 
-
 class MockLocalAdapter<T extends DatumEntityInterface> extends Mock with ForwardBulkWrites<T> implements LocalAdapter<T> {}
 
 class MockRemoteAdapter<T extends DatumEntityInterface> extends Mock implements RemoteAdapter<T> {}

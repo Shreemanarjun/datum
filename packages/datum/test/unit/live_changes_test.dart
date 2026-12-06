@@ -31,8 +31,7 @@ void main() {
     // Two edits made on another device 300 ms and 200 ms ago arrive together.
     final now = DateTime.now();
     TestEntity madeAgo(String id, int ms) => TestEntity.create(id, 'u1', id).copyWith(modifiedAt: now.subtract(Duration(milliseconds: ms)));
-    DatumChangeDetail<TestEntity> change(TestEntity e, [DatumOperationType type = DatumOperationType.create]) =>
-        DatumChangeDetail(type: type, entityId: e.id, userId: e.userId, timestamp: e.modifiedAt, data: e);
+    DatumChangeDetail<TestEntity> change(TestEntity e, [DatumOperationType type = DatumOperationType.create]) => DatumChangeDetail(type: type, entityId: e.id, userId: e.userId, timestamp: e.modifiedAt, data: e);
     final first = madeAgo('r1', 300), second = madeAgo('r2', 200);
     remote
       ..emitChange(change(first))
@@ -65,8 +64,7 @@ void main() {
 
     // Re-created, then deleted again within the dedupe window, with a feed
     // that sends no row on delete: the second delete must still apply.
-    DatumChangeDetail<TestEntity> bareDelete(String id) =>
-        DatumChangeDetail(type: DatumOperationType.delete, entityId: id, userId: 'u1', timestamp: DateTime.now());
+    DatumChangeDetail<TestEntity> bareDelete(String id) => DatumChangeDetail(type: DatumOperationType.delete, entityId: id, userId: 'u1', timestamp: DateTime.now());
     remote.emitChange(bareDelete('r2'));
     await Future<void>.delayed(const Duration(milliseconds: 120));
     remote.emitChange(change(madeAgo('r2', 0)));
@@ -124,8 +122,7 @@ void main() {
     }
 
     final t0 = DateTime(2030);
-    TestEntity row(String name, int version, {int minute = 0, bool deleted = false}) =>
-        TestEntity(id: 'x', userId: 'u1', name: name, value: 0, modifiedAt: t0.add(Duration(minutes: minute)), createdAt: t0, version: version, isDeleted: deleted);
+    TestEntity row(String name, int version, {int minute = 0, bool deleted = false}) => TestEntity(id: 'x', userId: 'u1', name: name, value: 0, modifiedAt: t0.add(Duration(minutes: minute)), createdAt: t0, version: version, isDeleted: deleted);
     DatumChangeDetail<TestEntity> live(TestEntity e) => DatumChangeDetail(type: DatumOperationType.update, entityId: e.id, userId: e.userId, timestamp: e.modifiedAt, data: e);
     Future<void> settle() => Future<void>.delayed(const Duration(milliseconds: 30));
     Future<String?> shown(DatumManager<TestEntity> m) async => (await m.read('x', userId: 'u1', includeDeleted: true))?.name;

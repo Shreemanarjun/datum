@@ -397,7 +397,6 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
     _subscribeToChangeStreams();
 
     _authStateSubscription = config.authState?.where((signedIn) => signedIn).listen((_) => _resumeAfterSignIn());
-
   }
 
   Future<void> _runSchemaMigrations() async {
@@ -566,9 +565,8 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
   /// older of two states is never saved last.
   Future<void> _externalChanges = Future.value();
 
-  Future<void> _handleExternalChange(List<DatumChangeDetail<T>> changes, DataSource source) => _externalChanges = _externalChanges
-      .then((_) => isDisposed ? null : _handleExternalBatch(_latestPerEntity(changes), source))
-      .catchError((Object e, StackTrace stack) => _logger.error('Failed to process external changes from $source: $e', stack));
+  Future<void> _handleExternalChange(List<DatumChangeDetail<T>> changes, DataSource source) =>
+      _externalChanges = _externalChanges.then((_) => isDisposed ? null : _handleExternalBatch(_latestPerEntity(changes), source)).catchError((Object e, StackTrace stack) => _logger.error('Failed to process external changes from $source: $e', stack));
 
   /// One change per row: the highest version stays; of equal ones (or when a
   /// change carries no row), the one that came last.
@@ -1737,11 +1735,11 @@ class DatumManager<T extends DatumEntityInterface> with Disposable implements Re
       try {
         // Entities that reference this entity get their foreign keys nulled.
         await relation.relatedManager._nullifyForeignKey(
-              relation.foreignKey,
-              entity.id,
-              userId,
-              source == DataSource.local || forceRemoteSync,
-            );
+          relation.foreignKey,
+          entity.id,
+          userId,
+          source == DataSource.local || forceRemoteSync,
+        );
       } catch (e) {
         errors.add('Error executing setNull operation for relation "$relationName": $e');
       }

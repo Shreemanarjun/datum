@@ -2551,9 +2551,12 @@ void main() {
 
       // Act: Use progress callback
       final progressUpdates = <CascadeProgress>[];
-      final result = await userManager.cascadeDelete(id: testUser.id, userId: testUser.id, options: CascadeOptions(onProgress: (progress) {
-        progressUpdates.add(progress);
-      }));
+      final result = await userManager.cascadeDelete(
+          id: testUser.id,
+          userId: testUser.id,
+          options: CascadeOptions(onProgress: (progress) {
+            progressUpdates.add(progress);
+          }));
 
       // Assert: Progress was tracked
       expect(result.success, isTrue);
@@ -3033,9 +3036,14 @@ void main() {
 
       // Act: Dry-run with progress callback
       final progressUpdates = <CascadeProgress>[];
-      final result = await userManager.cascadeDelete(id: testUser.id, userId: testUser.id, options: CascadeOptions(dryRun: true, onProgress: (progress) {
-        progressUpdates.add(progress);
-      }));
+      final result = await userManager.cascadeDelete(
+          id: testUser.id,
+          userId: testUser.id,
+          options: CascadeOptions(
+              dryRun: true,
+              onProgress: (progress) {
+                progressUpdates.add(progress);
+              }));
 
       // Assert: Progress was tracked during dry-run
       expect(result.success, isTrue);

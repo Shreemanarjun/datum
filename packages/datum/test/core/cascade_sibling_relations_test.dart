@@ -35,8 +35,7 @@ class Person extends RelationalDatumEntity with MemoizedRelations {
   factory Person.fromMap(Map<String, dynamic> map) => Person(map['id'] as String);
 
   @override
-  Map<String, dynamic> toDatumMap({MapTarget target = MapTarget.local}) =>
-      {'id': id, 'userId': userId, 'createdAt': createdAt.toIso8601String(), 'modifiedAt': modifiedAt.toIso8601String(), 'version': version, 'isDeleted': isDeleted};
+  Map<String, dynamic> toDatumMap({MapTarget target = MapTarget.local}) => {'id': id, 'userId': userId, 'createdAt': createdAt.toIso8601String(), 'modifiedAt': modifiedAt.toIso8601String(), 'version': version, 'isDeleted': isDeleted};
 
   @override
   Person copyWith({DateTime? modifiedAt, int? version, bool? isDeleted}) => Person(id);

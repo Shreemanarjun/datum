@@ -210,14 +210,14 @@ class CascadeDeleteCoordinator<T extends DatumEntityInterface> {
         if (localKeyValue == null) return [];
 
         results = await relation.relatedManager.query(
-              DatumQuery(filters: [Filter(foreignKey, FilterOperator.equals, localKeyValue)]),
-              source: DataSource.local,
-              // Scope to the requesting user: another user's rows can share
-              // foreign-key VALUES (their own graph reuses the same ids), and
-              // the executor deletes with this userId anyway — unscoped
-              // planning produced spurious failures and cross-user restricts.
-              userId: userId,
-            );
+          DatumQuery(filters: [Filter(foreignKey, FilterOperator.equals, localKeyValue)]),
+          source: DataSource.local,
+          // Scope to the requesting user: another user's rows can share
+          // foreign-key VALUES (their own graph reuses the same ids), and
+          // the executor deletes with this userId anyway — unscoped
+          // planning produced spurious failures and cross-user restricts.
+          userId: userId,
+        );
       case ManyToMany():
         final thisLocalKeyValue = parent.toDatumMap()[relation.thisLocalKey];
         if (thisLocalKeyValue == null) return [];

@@ -32,8 +32,7 @@ class DatumHashGenerator {
   /// the basis for incremental maintenance via [DatumRollingHash]: to update the
   /// set hash after one write, XOR the changed entity's digest in/out instead of
   /// re-hashing everything.
-  String hashEntitiesUnordered<T extends DatumEntityInterface>(List<T> entities) =>
-      hashMapsUnordered([for (final e in entities) e.toDatumMap(target: MapTarget.remote)]);
+  String hashEntitiesUnordered<T extends DatumEntityInterface>(List<T> entities) => hashMapsUnordered([for (final e in entities) e.toDatumMap(target: MapTarget.remote)]);
 
   /// [hashEntitiesUnordered] over pre-serialized remote-target entity maps.
   static String hashMapsUnordered(List<Map<String, dynamic>> maps) {

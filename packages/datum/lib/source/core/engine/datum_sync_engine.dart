@@ -47,6 +47,7 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
   final DatumConfig config;
   final DatumConnectivityChecker connectivityChecker;
   final StreamController<DatumSyncEvent<T>> eventController;
+
   /// The sync status this engine writes as it works. Disposing it is how the
   /// manager tells a running cycle to stop.
   final Signal<DatumSyncStatusSnapshot> statusSignal;
@@ -278,9 +279,7 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
     final key = _scopeKey(scope);
     final metadataMatches = localMetadata != null &&
         remoteMetadata != null &&
-        (key.isEmpty
-            ? localMetadata.dataHash == remoteMetadata.dataHash && _deepCompareEntityCounts(localMetadata.entityCounts, remoteMetadata.entityCounts)
-            : remoteMetadata.dataHash != null && _pullState(localMetadata, key).hash == remoteMetadata.dataHash);
+        (key.isEmpty ? localMetadata.dataHash == remoteMetadata.dataHash && _deepCompareEntityCounts(localMetadata.entityCounts, remoteMetadata.entityCounts) : remoteMetadata.dataHash != null && _pullState(localMetadata, key).hash == remoteMetadata.dataHash);
 
     // If metadata matches and there are no pending local operations, skip the sync.
     if (!metadataMatches || pendingAtStart != 0) return null;
@@ -491,8 +490,8 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
       if (statusSignal.disposed) return 0;
       statusSignal.set(
         statusSignal.peek().copyWith(
-          syncedCount: statusSignal.peek().syncedCount + 1,
-        ),
+              syncedCount: statusSignal.peek().syncedCount + 1,
+            ),
       );
       _notifyPostOperationObservers(operation, success: true);
       return operation.sizeInBytes;
@@ -649,8 +648,7 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
 
   /// Whether the remote checks [operation] before applying it: a create must
   /// find no row, an edit must find the row where it started.
-  bool _isGuarded(DatumSyncOperation<T> operation) =>
-      remoteAdapter is GuardedWriteCapable<T> && (operation.type == DatumOperationType.create || operation.baseVersion != null);
+  bool _isGuarded(DatumSyncOperation<T> operation) => remoteAdapter is GuardedWriteCapable<T> && (operation.type == DatumOperationType.create || operation.baseVersion != null);
 
   /// A guarded edit is checked against its own base, so it is sent by
   /// itself. Creates still go out in bulk.
@@ -660,9 +658,8 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
   bool _inGuardedBatch(DatumSyncOperation<T> operation) => operation.type == DatumOperationType.update && _isGuarded(operation) && remoteAdapter is GuardedBatchWriteCapable<T>;
 
   /// Guarded edits batch only with each other; the rest by [_canBatchWith].
-  bool _batchesWith(DatumSyncOperation<T> last, DatumSyncOperation<T> op) => _inGuardedBatch(last) || _inGuardedBatch(op)
-      ? _inGuardedBatch(last) && _inGuardedBatch(op) && last.userId == op.userId
-      : !_travelsAlone(op) && !_travelsAlone(last) && _canBatchWith(last, op);
+  bool _batchesWith(DatumSyncOperation<T> last, DatumSyncOperation<T> op) =>
+      _inGuardedBatch(last) || _inGuardedBatch(op) ? _inGuardedBatch(last) && _inGuardedBatch(op) && last.userId == op.userId : !_travelsAlone(op) && !_travelsAlone(last) && _canBatchWith(last, op);
 
   /// The edit's delta, or the whole row for a full update.
   static Map<String, dynamic> _guardedDelta<T extends DatumEntityInterface>(DatumSyncOperation<T> operation) {
@@ -879,8 +876,8 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
       if (!statusSignal.disposed) {
         statusSignal.set(
           statusSignal.peek().copyWith(
-            conflictsResolved: statusSignal.peek().conflictsResolved + 1,
-          ),
+                conflictsResolved: statusSignal.peek().conflictsResolved + 1,
+              ),
         );
       }
     }
@@ -1150,8 +1147,7 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
   /// Whether a row from a feed has to wait for a pull: it has the local
   /// row's version but other content, and nothing is queued here. The event
   /// cannot say whether it is the remote's current state or a late one.
-  bool _waitsForPull(DatumConflictContext? conflict, T? local, T remote, _PullContext<T> pull) =>
-      pull.live && conflict != null && local != null && local.version == remote.version && !pull.queued.containsKey(remote.id);
+  bool _waitsForPull(DatumConflictContext? conflict, T? local, T remote, _PullContext<T> pull) => pull.live && conflict != null && local != null && local.version == remote.version && !pull.queued.containsKey(remote.id);
 
   // Process a batch of remote items
   Future<int> _processRemoteBatch(
@@ -1281,8 +1277,7 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
 
   /// Saves [remote] over the local row, leaving the [keep] fields (the local
   /// row's device-only ones, which a remote row never carries) as they are.
-  Future<void> _patchShared(T remote, Set<String> keep) =>
-      localAdapter.patch(id: remote.id, delta: remote.toDatumMap()..removeWhere((key, _) => keep.contains(key)), userId: remote.userId);
+  Future<void> _patchShared(T remote, Set<String> keep) => localAdapter.patch(id: remote.id, delta: remote.toDatumMap()..removeWhere((key, _) => keep.contains(key)), userId: remote.userId);
 
   /// Saves [remote] over [local] for [userId], keeping [local]'s device-only
   /// fields.
@@ -1363,8 +1358,8 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
     );
     statusSignal.set(
       statusSignal.peek().copyWith(
-        conflictsResolved: statusSignal.peek().conflictsResolved + 1,
-      ),
+            conflictsResolved: statusSignal.peek().conflictsResolved + 1,
+          ),
     );
   }
 
@@ -1780,8 +1775,8 @@ class DatumSyncEngine<T extends DatumEntityInterface> {
       if (!statusSignal.disposed) {
         statusSignal.set(
           statusSignal.peek().copyWith(
-            syncedCount: statusSignal.peek().syncedCount + batch.operations.length - refused.length - missing.length,
-          ),
+                syncedCount: statusSignal.peek().syncedCount + batch.operations.length - refused.length - missing.length,
+              ),
         );
       }
       return batch.sizeInBytes;

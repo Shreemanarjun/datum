@@ -403,7 +403,6 @@ void main() {
       expect(resolution.resolvedData, later);
     });
   });
-
 }
 
 class _CountingMiddleware extends DatumMiddleware<TestDatumEntity> {

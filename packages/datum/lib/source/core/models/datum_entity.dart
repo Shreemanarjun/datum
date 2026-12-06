@@ -70,7 +70,6 @@ abstract interface class DatumEntityInterface {
   Set<String> get deviceOnlyFields;
 }
 
-
 /// The **base sealed class** for all entities managed by the Datum framework.
 ///
 /// This class enforces the core sync and identification fields. It extends

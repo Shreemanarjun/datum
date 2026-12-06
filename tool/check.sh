@@ -24,6 +24,12 @@ for p in "${pkgs[@]}"; do
   esac
   # shellcheck disable=SC2086
   (cd "packages/$p" && dart analyze --fatal-infos --fatal-warnings $scope && dart test $measure)
+  # CI checks the format of datum's hand-written sources.
+  if [ "$p" = datum ]; then
+    # shellcheck disable=SC2046
+    (cd packages/datum && dart format --output=none --set-exit-if-changed $(find lib test benchmark -name '*.dart' ! -name '*.g.dart') >/dev/null) ||
+      { echo "packages/datum is not formatted: run dart format there" >&2; exit 1; }
+  fi
 done
 
 if [ -f "$coverage/datum.lcov" ] && [ -f "$coverage/datum_test.lcov" ]; then

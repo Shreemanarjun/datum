@@ -68,9 +68,8 @@ class _Split extends DatumEntity {
   bool get isDeleted => false;
 
   @override
-  Map<String, dynamic> toDatumMap({MapTarget target = MapTarget.local}) => target == MapTarget.remote
-      ? {'id': id, 'userId': userId, 'body': body, 'version': version, 'modifiedAt': modifiedAt.toIso8601String()}
-      : {'id': id, 'user_id': userId, 'body': body, 'version': version, 'modified_at': modifiedAt.millisecondsSinceEpoch};
+  Map<String, dynamic> toDatumMap({MapTarget target = MapTarget.local}) =>
+      target == MapTarget.remote ? {'id': id, 'userId': userId, 'body': body, 'version': version, 'modifiedAt': modifiedAt.toIso8601String()} : {'id': id, 'user_id': userId, 'body': body, 'version': version, 'modified_at': modifiedAt.millisecondsSinceEpoch};
 }
 
 /// A hand-written diff that reports only [text]; [createdAt] is set once.
@@ -100,8 +99,7 @@ class _Pinned extends DatumEntity {
   bool get isDeleted => false;
 
   @override
-  Map<String, dynamic> toDatumMap({MapTarget target = MapTarget.local}) =>
-      {'id': id, 'userId': userId, 'text': text, 'version': version, 'modifiedAt': modifiedAt.toIso8601String(), 'createdAt': createdAt.toIso8601String()};
+  Map<String, dynamic> toDatumMap({MapTarget target = MapTarget.local}) => {'id': id, 'userId': userId, 'text': text, 'version': version, 'modifiedAt': modifiedAt.toIso8601String(), 'createdAt': createdAt.toIso8601String()};
 
   @override
   Map<String, dynamic>? diff(covariant _Pinned old) => text == old.text ? null : {'text': text, 'version': version, 'modifiedAt': modifiedAt.toIso8601String()};
@@ -214,8 +212,7 @@ void main() {
     await manager.push(item: _Note('n1', 'final', t1, version: 2), userId: 'u1');
 
     final update = (await manager.getPendingOperations('u1')).last;
-    expect(update.delta, {'text': 'final', 'version': 2, 'modifiedAt': t1.toIso8601String()},
-        reason: 'the remote gets ISO timestamps, not epoch ms (Postgres rejects those)');
+    expect(update.delta, {'text': 'final', 'version': 2, 'modifiedAt': t1.toIso8601String()}, reason: 'the remote gets ISO timestamps, not epoch ms (Postgres rejects those)');
     final stored = (await manager.read('n1', userId: 'u1'))!;
     expect(stored.text, 'final');
     expect(stored.modifiedAt, t1, reason: 'local patch kept the local epoch-ms format');

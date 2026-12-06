@@ -136,112 +136,112 @@ Future<DatumManager<Item>> store5000PlusOne() async {
 
 Future<void> main(List<String> args) async {
   await runBenchSuite('datum sync engine', args, {
-      'push x500': () async {
-        final m = await newManager();
-        final d = await timed(() async {
-          for (var i = 0; i < 500; i++) {
-            await m.push(item: Item('id$i', 'n$i'), userId: 'u1');
-          }
-        });
-        await m.dispose();
-        return d;
-      },
-      // The two cases below load the engine's state holders (sync status,
-      // health, progress) the way a screen that shows them would.
-      'sync 500 queued creates, state watched': () async {
-        final m = await newManager();
+    'push x500': () async {
+      final m = await newManager();
+      final d = await timed(() async {
         for (var i = 0; i < 500; i++) {
           await m.push(item: Item('id$i', 'n$i'), userId: 'u1');
         }
-        var seen = 0;
-        final subs = [
-          m.statusStream.listen((_) => seen++),
-          m.health.listen((_) => seen++),
-          m.onSyncProgress.listen((_) => seen++),
-        ];
-        final d = await timed(() => m.synchronize('u1'));
-        for (final sub in subs) {
-          await sub.cancel();
-        }
-        await m.dispose();
-        if (seen == 0) throw StateError('nothing observed the sync');
-        return d;
-      },
-      'status written 10000 times, watched': () async {
-        final m = await newManager();
-        var seen = 0;
-        final sub = m.statusStream.listen((_) => seen++);
-        final d = await timed(() async {
-          for (var i = 0; i < 5000; i++) {
-            m.pauseSync();
-            m.resumeSync();
-          }
-          // Let the watcher drain what it was sent.
-          await Future<void>.delayed(Duration.zero);
-        });
+      });
+      await m.dispose();
+      return d;
+    },
+    // The two cases below load the engine's state holders (sync status,
+    // health, progress) the way a screen that shows them would.
+    'sync 500 queued creates, state watched': () async {
+      final m = await newManager();
+      for (var i = 0; i < 500; i++) {
+        await m.push(item: Item('id$i', 'n$i'), userId: 'u1');
+      }
+      var seen = 0;
+      final subs = [
+        m.statusStream.listen((_) => seen++),
+        m.health.listen((_) => seen++),
+        m.onSyncProgress.listen((_) => seen++),
+      ];
+      final d = await timed(() => m.synchronize('u1'));
+      for (final sub in subs) {
         await sub.cancel();
-        await m.dispose();
-        if (seen == 0) throw StateError('nothing observed the status');
-        return d;
-      },
-      'watchAll, 500-write burst': () async {
-        final a = InMemoryLocalAdapter<Item>(fromMap: Item.fromMap);
-        final sub = a.watchAll(userId: 'u1')!.listen((_) {});
+      }
+      await m.dispose();
+      if (seen == 0) throw StateError('nothing observed the sync');
+      return d;
+    },
+    'status written 10000 times, watched': () async {
+      final m = await newManager();
+      var seen = 0;
+      final sub = m.statusStream.listen((_) => seen++);
+      final d = await timed(() async {
+        for (var i = 0; i < 5000; i++) {
+          m.pauseSync();
+          m.resumeSync();
+        }
+        // Let the watcher drain what it was sent.
         await Future<void>.delayed(Duration.zero);
-        final d = await timed(() async {
-          await Future.wait([for (var i = 0; i < 500; i++) a.create(Item('id$i', 'n$i'))]);
-          // Drain queued re-reads: wait until the event loop goes idle.
-          await Future<void>.delayed(const Duration(milliseconds: 1));
-        });
-        await sub.cancel();
-        return d;
-      },
-      'sync after 1 write, 5000-item store': () async {
-        final m = await store5000PlusOne();
-        final d = await timed(() => m.synchronize('u1'));
-        await m.dispose();
-        return d;
-      },
-      'max isolate stall, same sync': () async {
-        final m = await store5000PlusOne();
-        final d = await maxStall(() => m.synchronize('u1'));
-        await m.dispose();
-        return d;
-      },
-      'pull 2000 remote items': () async {
-        final remote = MockRemoteAdapter<Item>(fromJson: Item.fromMap)..silent = true;
-        for (var i = 0; i < 2000; i++) {
-          await remote.create(Item('r$i', 'n$i'));
-        }
-        final m = await newManager(remote: remote);
-        final d = await timed(() => m.synchronize('u1', options: const DatumSyncOptions(direction: SyncDirection.pullOnly)));
-        await m.dispose();
-        return d;
-      },
-      'Datum.synchronize, 3 types x 1000, 20 pending, 2ms RTT': () async {
-        Datum.resetForTesting();
-        final datum = (await Datum.initialize(
-          config: const DatumConfig(autoStartSync: false, enableLogging: false),
-          connectivityChecker: Online(),
-          registrations: [
-            DatumRegistration<Item>(localAdapter: InMemoryLocalAdapter<Item>(fromMap: Item.fromMap), remoteAdapter: SlowRemote<Item>(fromJson: Item.fromMap)),
-            DatumRegistration<ItemB>(localAdapter: InMemoryLocalAdapter<ItemB>(fromMap: ItemB.fromMap), remoteAdapter: SlowRemote<ItemB>(fromJson: ItemB.fromMap)),
-            DatumRegistration<ItemC>(localAdapter: InMemoryLocalAdapter<ItemC>(fromMap: ItemC.fromMap), remoteAdapter: SlowRemote<ItemC>(fromJson: ItemC.fromMap)),
-          ],
-        ))
-            .fold((l, s) => throw l, (r) => r);
-        await Datum.manager<Item>().localAdapter.createAll([for (var i = 0; i < 1000; i++) Item('a$i', 'n')]);
-        await Datum.manager<ItemB>().localAdapter.createAll([for (var i = 0; i < 1000; i++) ItemB('b$i', 'n')]);
-        await Datum.manager<ItemC>().localAdapter.createAll([for (var i = 0; i < 1000; i++) ItemC('c$i', 'n')]);
-        await datum.synchronize('u1');
-        for (var i = 0; i < 20; i++) {
-          await Datum.manager<Item>().push(item: Item('p$i', 'n'), userId: 'u1');
-        }
-        final d = await timed(() => datum.synchronize('u1'));
-        Datum.resetForTesting();
-        return d;
-      },
-    });
+      });
+      await sub.cancel();
+      await m.dispose();
+      if (seen == 0) throw StateError('nothing observed the status');
+      return d;
+    },
+    'watchAll, 500-write burst': () async {
+      final a = InMemoryLocalAdapter<Item>(fromMap: Item.fromMap);
+      final sub = a.watchAll(userId: 'u1')!.listen((_) {});
+      await Future<void>.delayed(Duration.zero);
+      final d = await timed(() async {
+        await Future.wait([for (var i = 0; i < 500; i++) a.create(Item('id$i', 'n$i'))]);
+        // Drain queued re-reads: wait until the event loop goes idle.
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      });
+      await sub.cancel();
+      return d;
+    },
+    'sync after 1 write, 5000-item store': () async {
+      final m = await store5000PlusOne();
+      final d = await timed(() => m.synchronize('u1'));
+      await m.dispose();
+      return d;
+    },
+    'max isolate stall, same sync': () async {
+      final m = await store5000PlusOne();
+      final d = await maxStall(() => m.synchronize('u1'));
+      await m.dispose();
+      return d;
+    },
+    'pull 2000 remote items': () async {
+      final remote = MockRemoteAdapter<Item>(fromJson: Item.fromMap)..silent = true;
+      for (var i = 0; i < 2000; i++) {
+        await remote.create(Item('r$i', 'n$i'));
+      }
+      final m = await newManager(remote: remote);
+      final d = await timed(() => m.synchronize('u1', options: const DatumSyncOptions(direction: SyncDirection.pullOnly)));
+      await m.dispose();
+      return d;
+    },
+    'Datum.synchronize, 3 types x 1000, 20 pending, 2ms RTT': () async {
+      Datum.resetForTesting();
+      final datum = (await Datum.initialize(
+        config: const DatumConfig(autoStartSync: false, enableLogging: false),
+        connectivityChecker: Online(),
+        registrations: [
+          DatumRegistration<Item>(localAdapter: InMemoryLocalAdapter<Item>(fromMap: Item.fromMap), remoteAdapter: SlowRemote<Item>(fromJson: Item.fromMap)),
+          DatumRegistration<ItemB>(localAdapter: InMemoryLocalAdapter<ItemB>(fromMap: ItemB.fromMap), remoteAdapter: SlowRemote<ItemB>(fromJson: ItemB.fromMap)),
+          DatumRegistration<ItemC>(localAdapter: InMemoryLocalAdapter<ItemC>(fromMap: ItemC.fromMap), remoteAdapter: SlowRemote<ItemC>(fromJson: ItemC.fromMap)),
+        ],
+      ))
+          .fold((l, s) => throw l, (r) => r);
+      await Datum.manager<Item>().localAdapter.createAll([for (var i = 0; i < 1000; i++) Item('a$i', 'n')]);
+      await Datum.manager<ItemB>().localAdapter.createAll([for (var i = 0; i < 1000; i++) ItemB('b$i', 'n')]);
+      await Datum.manager<ItemC>().localAdapter.createAll([for (var i = 0; i < 1000; i++) ItemC('c$i', 'n')]);
+      await datum.synchronize('u1');
+      for (var i = 0; i < 20; i++) {
+        await Datum.manager<Item>().push(item: Item('p$i', 'n'), userId: 'u1');
+      }
+      final d = await timed(() => datum.synchronize('u1'));
+      Datum.resetForTesting();
+      return d;
+    },
+  });
   // Datum keeps background timers/streams alive; benchmarks just exit.
   exit(0);
 }

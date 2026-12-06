@@ -21,8 +21,7 @@ class _Item extends DatumEntity {
   bool get isDeleted => false;
   static _Item fromMap(Map<String, dynamic> m) => _Item(m['id'] as String);
   @override
-  Map<String, dynamic> toDatumMap({MapTarget target = MapTarget.local}) =>
-      {'id': id, 'userId': userId, 'modifiedAt': modifiedAt.toIso8601String(), 'createdAt': createdAt.toIso8601String(), 'version': version, 'isDeleted': isDeleted};
+  Map<String, dynamic> toDatumMap({MapTarget target = MapTarget.local}) => {'id': id, 'userId': userId, 'modifiedAt': modifiedAt.toIso8601String(), 'createdAt': createdAt.toIso8601String(), 'version': version, 'isDeleted': isDeleted};
   @override
   Map<String, dynamic>? diff(DatumEntityInterface old) => null;
 }
