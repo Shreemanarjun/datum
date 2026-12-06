@@ -98,7 +98,8 @@ class TaskListItem extends StatelessWidget {
                       height: 32,
                       padding: EdgeInsets.zero,
                       onPressed: () => onUpdate(task),
-                      child: const Icon(Icons.edit, size: 16),
+                      child: const Icon(Icons.edit,
+                          size: 16, semanticLabel: 'Edit task'),
                     ),
                     ShadButton.ghost(
                       width: 32,
@@ -107,8 +108,10 @@ class TaskListItem extends StatelessWidget {
                       hoverBackgroundColor: Colors.red.withValues(alpha: 0.1),
                       foregroundColor: Colors.red,
                       onPressed: () => onDelete(task),
-                      child:
-                          const Icon(Icons.delete, size: 16, color: Colors.red),
+                      child: const Icon(Icons.delete,
+                          size: 16,
+                          color: Colors.red,
+                          semanticLabel: 'Delete task'),
                     ),
                   ],
                 ),
